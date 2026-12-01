@@ -419,6 +419,7 @@ final class AppModel {
         registerActions()
         actionServer.start()
         startRemoteIfEnabled()
+        engine.links.start()
         syncBackgroundAgents()
         loadFactLinkRejected()
     }
@@ -717,6 +718,10 @@ final class AppModel {
     }
 
     func handle(url: URL) {
+        if url.scheme == "mindmill" {
+            openInvite(url.absoluteString)
+            return
+        }
         guard url.scheme == "kb" else { return }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if handleWorkflowURL(host: url.host ?? "", items: items) { return }

@@ -336,6 +336,8 @@ private struct FactoryHeader: View {
     @State private var confirmDelete = false
     @State private var confirmRequeue = false
     @State private var name = ""
+    @State private var sharing: FactorySharingRequest?
+    @State private var coupling = false
     @FocusState private var naming: Bool
 
     var body: some View {
@@ -361,6 +363,8 @@ private struct FactoryHeader: View {
                         }
                     }
                 }
+                FactoryOwnerLine(factory: factory)
+                FactoryCouplingLine(factory: factory)
                 if !factory.rules.problems.isEmpty {
                     Text(factory.rules.problems.joined(separator: " ")).font(.callout).foregroundStyle(.orange)
                 }
@@ -391,10 +395,13 @@ private struct FactoryHeader: View {
                         .help(factory.rules.problems.first ?? "Start picking work items by these rules")
                 }
                 Button { model.factoryEditor = FactoryEditRequest(factoryID: factory.id) } label: { Label("Edit Rules…", systemImage: "slider.horizontal.3") }
+                Button { sharing = FactorySharingRequest(id: factory.id) } label: { Label("Share…", systemImage: "person.2") }
+                    .help("Who else may see and use this factory from their own Mindmill")
                 Button { editing.toggle() } label: { Label("Customize", systemImage: "square.grid.2x2") }
                     .help("Arrange this factory's panels, add more or leave some out")
                 Menu {
                     Button("Rename") { naming = true }
+                    Button("Couple with Another Factory…") { coupling = true }
                     Button("New Factory…") { model.factoryEditor = FactoryEditRequest(factoryID: nil) }
                     Divider()
                     Button("Move All Back to Up Next…") { confirmRequeue = true }
@@ -409,6 +416,8 @@ private struct FactoryHeader: View {
             .fixedSize()
         }
         .onAppear { name = factory.name }
+        .sheet(item: $sharing) { FactorySharingSheet(factoryID: $0.id) }
+        .sheet(isPresented: $coupling) { CouplingSheet(factoryID: factory.id) }
         .onChange(of: factory.name) { _, n in if !naming { name = n } }
         .onChange(of: factory.id) { name = factory.name }
         .alert("Delete “\(factory.name)”?", isPresented: $confirmDelete) {
@@ -1465,6 +1474,9 @@ struct FactoryListRow: View {
                 Text(subtitle(run, working: working)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
+            if factory.sharing?.isShared == true && model.network.settings.isOn {
+                Image(systemName: "person.2.fill").font(.caption).foregroundStyle(.secondary).help("Shared with other people's Mindmills")
+            }
             if questions > 0 {
                 NeedsBadge(count: questions).help("\(questions) question\(questions == 1 ? "" : "s") from this factory")
             }

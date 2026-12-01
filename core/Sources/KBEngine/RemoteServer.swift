@@ -14,6 +14,14 @@ public final class RemoteClient: @unchecked Sendable {
     public var isLocal = false
     /// A desktop shell on this machine signed in with the engine's token: not a phone, never listed or pushed to.
     public var isDesktop = false
+    /// Someone else's Mindmill that joined (`join`): only what the owner shares with them, never the owner's events.
+    public var guest: NetworkGuest?
+    public var guestDevice = ""
+    public var guestPlatform: String?
+    /// The challenge `join.challenge` gave this connection, signed in `join`.
+    public var joinNonce: String?
+    /// Confirmation tokens this guest got from `action.run`, so it can only confirm its own.
+    public var guestTokens: Set<String> = []
     /// The engine's own requests to this client (`platform.*`), waiting for their answers. Main actor only.
     var waiting: [String: CheckedContinuation<JSONValue, Error>] = [:]
 
@@ -92,6 +100,8 @@ public final class RemoteServer {
     @ObservationIgnored private var lastPath: String?
     @ObservationIgnored public var handle: ((RemoteClient, String, JSONValue) async throws -> JSONValue)?
     @ObservationIgnored public var handleBinary: ((RemoteClient, Data) -> Void)?
+    /// The listener is up, with its certificate's fingerprint.
+    @ObservationIgnored public var onRunning: (() -> Void)?
     /// A phone's connection closed; whatever it had running (a voice conversation) can end.
     @ObservationIgnored public var onClientClosed: ((RemoteClient) -> Void)?
     /// Sends a push to phones that aren't connected (APNs on the Mac). Set by the platform; nil: no push.
@@ -161,6 +171,7 @@ public final class RemoteServer {
                     self.fingerprint = l.fingerprint
                     self.status = .running(port: port)
                     self.retry.reset()
+                    self.onRunning?()
                 case .waiting(let reason):
                     self.status = .waiting(reason: reason)
                 case .failed(let reason):
@@ -175,6 +186,7 @@ public final class RemoteServer {
                 self.accept(conn)
             }
             listener = l
+            l.advertise(advert)
             l.start()
         } catch {
             failed(error.localizedDescription)
@@ -212,6 +224,11 @@ public final class RemoteServer {
         closeListener()
         pairing = nil
         status = .off
+    }
+
+    /// What this machine announces on the local network (Bonjour), or nil for nothing. Kept across restarts.
+    public var advert: CompanionAdvert? {
+        didSet { if advert != oldValue { listener?.advertise(advert) } }
     }
 
     private func closeListener() {
@@ -321,6 +338,10 @@ public final class RemoteServer {
             break
         }
         guard case .request(let id, let method, let params)? = message else { return }
+        if method == "join.challenge" || method == "join" || client.guest != nil {
+            reply(id, client) { [weak self] in try await self?.handle?(client, method, params) ?? .null }
+            return
+        }
         if method == "hello", params["client"]?.string == "desktop" {
             guard client.isLocal, let token = desktopToken, !token.isEmpty, params["token"]?.string == token else {
                 client.send(.failure(id: id, code: "unauthorized", message: "That isn't this engine's token."))
@@ -437,6 +458,17 @@ public final class RemoteServer {
         client.deviceName = device.name
         connected[device.id] = device.name
         client.send(.response(id: id, result: ["token": .string(token), "device": .string(device.id)]))
+    }
+
+    /// Other people's Mindmills connected now.
+    public var guests: [RemoteClient] { clients.values.filter { $0.guest != nil } }
+
+    /// Every connection, for closing a guest's or finding a waiting one.
+    public var allClients: [RemoteClient] { Array(clients.values) }
+
+    /// Sends an event to the guests `to` accepts.
+    public func broadcastGuests(_ name: String, _ data: JSONValue = .object([:]), to: (NetworkGuest) -> Bool) {
+        for c in clients.values { if let g = c.guest, to(g) { c.send(.event(name: name, data: data)) } }
     }
 
     /// Sends an event to every signed-in phone, or with `platform` only to phones of that platform (and those that

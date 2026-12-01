@@ -122,6 +122,16 @@ final class NWCompanionListener: CompanionListening {
         onConnection = nil
         listener.cancel()
     }
+
+    func advertise(_ advert: CompanionAdvert?) {
+        guard let advert else {
+            listener.service = nil
+            return
+        }
+        var txt = NWTXTRecord()
+        for (k, v) in advert.txt { txt[k] = v }
+        listener.service = NWListener.Service(name: advert.name, type: CompanionAdvert.serviceType, domain: nil, txtRecord: txt)
+    }
 }
 
 /// One phone's WebSocket over TLS.
@@ -186,4 +196,59 @@ final class NWCompanionConnection: CompanionConnection, @unchecked Sendable {
     }
 
     func close() { connection.cancel() }
+}
+
+/// Connecting to other people's Mindmills: Bonjour browsing for `_mindmill._tcp`, and a TLS WebSocket that only
+/// accepts the certificate the link pins.
+@MainActor
+final class MacDialer: CompanionDialing {
+    private let queue = DispatchQueue(label: "dk.langkilde.kb.dial")
+    private var browser: NWBrowser?
+
+    func browse(_ changed: @escaping @MainActor ([NearbyService]) -> Void) {
+        guard browser == nil else { return }
+        let b = NWBrowser(for: .bonjourWithTXTRecord(type: CompanionAdvert.serviceType, domain: nil), using: .tcp)
+        b.browseResultsChangedHandler = { results, _ in
+            let list = results.compactMap { r -> NearbyService? in
+                guard case .service(let name, _, _, _) = r.endpoint else { return nil }
+                var txt: [String: String] = [:]
+                if case .bonjour(let record) = r.metadata { txt = record.dictionary }
+                return NearbyService(name: name, txt: txt)
+            }
+            Task { @MainActor in changed(list) }
+        }
+        b.start(queue: queue)
+        browser = b
+    }
+
+    func stopBrowsing() {
+        browser?.cancel()
+        browser = nil
+    }
+
+    func dial(_ target: DialTarget, fingerprint: String) -> CompanionConnection {
+        let tls = NWProtocolTLS.Options()
+        let pinned = fingerprint.lowercased()
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
+            let t = sec_trust_copy_ref(trust).takeRetainedValue()
+            guard let leaf = (SecTrustCopyCertificateChain(t) as? [SecCertificate])?.first else { return complete(false) }
+            complete(RemoteIdentity.fingerprint(der: SecCertificateCopyData(leaf) as Data) == pinned)
+        }, queue)
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        let params = NWParameters(tls: tls)
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        ws.maximumMessageSize = 16 * 1024 * 1024
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        let endpoint: NWEndpoint
+        switch target {
+        case .service(let name):
+            endpoint = .service(name: name, type: CompanionAdvert.serviceType, domain: "local.", interface: nil)
+        case .host(let host, let port):
+            let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+            endpoint = URL(string: "wss://\(h):\(port)/").map { NWEndpoint.url($0) }
+                ?? .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(port)) ?? 7878)
+        }
+        return NWCompanionConnection(NWConnection(to: endpoint, using: params), queue: queue)
+    }
 }

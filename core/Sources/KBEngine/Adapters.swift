@@ -223,6 +223,51 @@ public protocol CompanionListening: AnyObject {
     var onConnection: ((CompanionConnection) -> Void)? { get set }
     func start()
     func cancel()
+    /// Announces (or stops announcing, nil) the listener on the local network, so nearby Mindmills find it.
+    func advertise(_ advert: CompanionAdvert?)
+}
+
+extension CompanionListening {
+    public func advertise(_ advert: CompanionAdvert?) {}
+}
+
+/// A Bonjour announcement: `_mindmill._tcp` with the machine's name and a TXT record (docs/remote-api.md).
+public struct CompanionAdvert: Equatable, Sendable {
+    public static let serviceType = "_mindmill._tcp"
+    public var name: String
+    public var txt: [String: String]
+
+    public init(name: String, txt: [String: String]) {
+        self.name = name
+        self.txt = txt
+    }
+}
+
+/// A Mindmill announced nearby.
+public struct NearbyService: Equatable, Sendable, Identifiable {
+    public var name: String
+    public var txt: [String: String]
+    public var id: String { name }
+
+    public init(name: String, txt: [String: String]) {
+        self.name = name
+        self.txt = txt
+    }
+}
+
+public enum DialTarget: Equatable, Sendable {
+    /// A Bonjour service by name (`_mindmill._tcp`).
+    case service(String)
+    case host(String, port: Int)
+}
+
+/// Connecting to other people's Mindmills: finding them nearby and opening a TLS WebSocket that only accepts the
+/// certificate with `fingerprint` (SHA-256 of its DER bytes, hex).
+public protocol CompanionDialing: AnyObject {
+    @MainActor func browse(_ changed: @escaping @MainActor ([NearbyService]) -> Void)
+    @MainActor func stopBrowsing()
+    /// A connection that isn't started yet; `start` opens it, and `onClose` comes when it fails or ends.
+    @MainActor func dial(_ target: DialTarget, fingerprint: String) -> CompanionConnection
 }
 
 public enum CompanionListenerState: Equatable, Sendable {

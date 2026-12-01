@@ -61,12 +61,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Mindmill transcribes a meeting on this Mac when you turn on Transcribe. The audio is never stored or sent anywhere.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Mindmill lets your phones and other people's Mindmills on this network find and reach this Mac, as you allow in Settings → Remote and Network.</string>
+  <key>NSBonjourServices</key><array><string>_mindmill._tcp</string></array>
   <key>NSSpeechRecognitionUsageDescription</key><string>Mindmill turns meeting audio into text on this Mac, without sending it anywhere.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
       <key>CFBundleURLName</key><string>dk.langkilde.kb</string>
-      <key>CFBundleURLSchemes</key><array><string>kb</string></array>
+      <key>CFBundleURLSchemes</key><array><string>kb</string><string>mindmill</string></array>
     </dict>
   </array>
 </dict>

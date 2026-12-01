@@ -46,6 +46,7 @@ struct AppSettingsView: View {
         case .extensions: ExtensionsSettingsView()
         case .voice: VoiceSettingsView()
         case .remote: RemoteSettingsView()
+        case .network: NetworkSettingsView()
         case .shortcuts: ShortcutsSettingsView()
         case .about: AboutSettingsView()
         }
@@ -53,7 +54,7 @@ struct AppSettingsView: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
-    case general, appearance, knowledgeBase, ai, meetings, sources, connections, extensions, voice, remote, shortcuts, about
+    case general, appearance, knowledgeBase, ai, meetings, sources, connections, extensions, voice, remote, network, shortcuts, about
 
     var id: String { rawValue }
 
@@ -69,6 +70,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .extensions: "Skills & Plugins"
         case .voice: "Voice"
         case .remote: "Remote"
+        case .network: "Network"
         case .shortcuts: "Shortcuts"
         case .about: "About"
         }
@@ -86,6 +88,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .extensions: "puzzlepiece.extension"
         case .voice: "waveform"
         case .remote: "iphone.radiowaves.left.and.right"
+        case .network: "person.3"
         case .shortcuts: "keyboard"
         case .about: "info.circle"
         }
@@ -94,7 +97,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     /// Panes that take their content's height and need the window to scroll them; the rest scroll themselves.
     var sizesToContent: Bool {
         switch self {
-        case .general, .knowledgeBase, .ai, .meetings, .remote, .about: true
+        case .general, .knowledgeBase, .ai, .meetings, .remote, .network, .about: true
         default: false
         }
     }

@@ -126,6 +126,12 @@ struct BuildView: View {
             ReadyToStartView()
         } else if model.buildSelection?.hasPrefix(AppModel.factoryTag) == true {
             FactoryView(factoryID: model.selectedFactoryID)
+        } else if let r = model.remoteSelection {
+            if let f = r.factory {
+                RemoteFactoryView(mindmillID: r.mindmill, factoryID: f).id(r.mindmill + "/" + f)
+            } else {
+                RemoteMindmillView(id: r.mindmill).id(r.mindmill)
+            }
         } else if let raw = model.buildSelection, raw.hasPrefix("pr:"), let id = Int(raw.dropFirst(3)) {
             PullRequestDetailView(id: id, inBuild: true).id(id)
         } else if let s = model.session(model.buildSelection), s.role != .overseer {
@@ -279,6 +285,7 @@ struct BuildSidebar: View {
                         }
                     }
                 }
+                if query.isEmpty { RemoteMindmillsSection() }
                 if !query.isEmpty {
                     // Every session, older and archived ones too, newest first.
                     let found = model.buildSessions.filter { $0.role != .overseer && $0.matches(query) }.sorted { $0.updated > $1.updated }

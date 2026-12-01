@@ -31,9 +31,11 @@ final class FakeListener: CompanionListening {
     var onState: ((CompanionListenerState) -> Void)?
     var onConnection: ((CompanionConnection) -> Void)?
     var cancelled = false
+    var advertised: CompanionAdvert?
 
     func start() { onState?(.ready) }
     func cancel() { cancelled = true }
+    func advertise(_ advert: CompanionAdvert?) { advertised = advert }
 }
 
 final class FakeConnection: CompanionConnection, @unchecked Sendable {

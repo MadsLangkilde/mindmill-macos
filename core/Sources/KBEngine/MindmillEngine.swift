@@ -18,6 +18,8 @@ public struct EnginePlatform {
     public var tools: ToolLocating
     public var secrets: SecretStore
     public var transport: CompanionTransport
+    /// Connecting to other people's Mindmills; nil where the platform can't yet.
+    public var dialer: CompanionDialing?
     public var defaults: UserDefaults
     /// The plugin folder `kb` and Claude Code sessions run from (read each time: Settings can change it).
     public var pluginRoot: () -> String
@@ -184,6 +186,10 @@ public final class MindmillEngine {
     @ObservationIgnored public private(set) lazy var tracker = TrackerCache(engine: self)
     /// The software factories.
     @ObservationIgnored public private(set) lazy var factories = FactoryLoop(engine: self)
+    /// Other people's Mindmills: who may join, and what they may do with the factories.
+    @ObservationIgnored public private(set) lazy var network = NetworkCenter(engine: self, folder: remote.folder)
+    /// The other people's Mindmills this one connects to, and the factories they share.
+    @ObservationIgnored public private(set) lazy var links = NetworkLinks(engine: self, folder: remote.folder)
     /// Project scans.
     @ObservationIgnored public private(set) lazy var scans = ScanRunner(engine: self)
     /// Testing: targets, deliveries to the phone and review cards.
@@ -223,8 +229,15 @@ public final class MindmillEngine {
         actions.unavailable = { [name = platform.name] action in "\(action) isn't available on \(name) yet." }
         remote.handle = { [weak self] client, method, params in
             guard let self else { return .null }
+            switch method {
+            case "join.challenge": return self.network.challenge(client)
+            case "join": return try self.network.join(client, params)
+            default: break
+            }
+            if client.guest != nil { return try await self.network.guestCall(method, params, from: client) }
             return try await self.call(method, params, from: client)
         }
+        remote.onRunning = { [weak self] in self?.network.listenerStarted() }
         remote.handleBinary = { [weak self] client, data in self?.receivedBinary(data, from: client) }
         remote.onClientClosed = { [weak self] client in self?.clientClosed(client) }
         actions.onRun = { [weak self] name, channel, result in self?.forwardVoiceAction(name, channel, result) }
@@ -236,6 +249,7 @@ public final class MindmillEngine {
         registerBuildMethods()
         registerProjectMethods()
         registerInstanceMethods()
+        registerNetworkMethods()
         TestRunner.register(on: self)
         registerBuildActions()
         registerSprintActions()

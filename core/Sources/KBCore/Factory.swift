@@ -840,14 +840,21 @@ public struct Factory: Codable, Equatable, Sendable, Identifiable {
     public var rules: FactoryRules
     public var run: FactoryRun?
     public var dashboard: FactoryDashboard
+    /// Who else may see and use it, from other people's Mindmills. Nil: private, like a factory made before sharing.
+    public var sharing: FactorySharing?
+    /// Partner factories on other people's Mindmills that this one works beside.
+    public var couplings: [FactoryCoupling] = []
+    /// What partner factories coupled to this one said they work on.
+    public var partnerClaims: [PartnerClaim] = []
 
     public init(id: String = UUID().uuidString.lowercased(), name: String, rules: FactoryRules = FactoryRules(), run: FactoryRun? = nil,
-                dashboard: FactoryDashboard = .standard) {
+                dashboard: FactoryDashboard = .standard, sharing: FactorySharing? = nil) {
         self.id = id
         self.name = name
         self.rules = rules
         self.run = run
         self.dashboard = dashboard
+        self.sharing = sharing
     }
 
     public init(from decoder: Decoder) throws {
@@ -857,9 +864,12 @@ public struct Factory: Codable, Equatable, Sendable, Identifiable {
         rules = try c.decodeIfPresent(FactoryRules.self, forKey: .rules) ?? FactoryRules()
         run = try c.decodeIfPresent(FactoryRun.self, forKey: .run)
         dashboard = (try? c.decodeIfPresent(FactoryDashboard.self, forKey: .dashboard)) ?? .standard
+        sharing = try? c.decodeIfPresent(FactorySharing.self, forKey: .sharing)
+        couplings = (try? c.decodeIfPresent([FactoryCoupling].self, forKey: .couplings)) ?? []
+        partnerClaims = (try? c.decodeIfPresent([PartnerClaim].self, forKey: .partnerClaims)) ?? []
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, rules, run, dashboard }
+    enum CodingKeys: String, CodingKey { case id, name, rules, run, dashboard, sharing, couplings, partnerClaims }
 
     public var isRunning: Bool { run.map { $0.status != .stopped } ?? false }
 

@@ -422,6 +422,7 @@ extension MindmillEngine {
     /// A client went away: end the conversations it was having, then let the host know.
     func clientClosed(_ client: RemoteClient) {
         for c in voiceConversations.values where c.owner == ObjectIdentifier(client) { endVoiceConversation(c.id) }
+        network.clientClosed(client)
         onClientClosed?(client)
     }
 }

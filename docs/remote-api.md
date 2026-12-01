@@ -68,6 +68,133 @@ in `\n`:
 After `OK`, connect as usual with the backoff above; Mindmill needs a few seconds to start. Nothing answering on the
 launcher port means it is off, the Mac sleeps or it can't be reached: say so in the layout, never as a toast.
 
+## Other people's Mindmills
+
+Besides the owner's own phones, other people's Mindmills (a Mac, a phone) can connect to see and use the factories
+the owner shares with them. No outside account is involved: each person's Mindmill makes a **key pair** once
+(P-256, kept in the device's own key store where it has one) and goes by a name and an email the person sets. A
+Mindmill trusts a key because its owner **allowed** it, it came with an **invite**, or it is on a **team list** in
+one of the owner's project repositories. Turn it on in **Settings → Network** (the owner's Mindmill also needs
+remote access on).
+
+### Finding a Mindmill
+
+- **Nearby:** a Mindmill that takes others announces itself with Bonjour as `_mindmill._tcp` (the machine's name),
+  with TXT `v=1`, `fp` (the certificate fingerprint to pin), `owner` (the owner's name), `key` (the first 16 hex of
+  the owner's key id) and `joining` (`ask`, `teamOrAsk`, `teamOnly`, `anyone`). List them as "Nearby Mindmills",
+  with the owner's name. Connect to the service's address and port as usual; pin `fp`.
+- **Invite link:** `mindmill://join?v=1&hosts=…&port=7878&fp=<sha256 hex>&invite=<code>&name=<machine>&owner=<name>`,
+  sent any way the owner likes. Hosts are tried as in the pairing invite, so it also works over Tailscale.
+
+### Joining
+
+A guest never pairs and never gets a token. On every connection:
+
+1. `join.challenge` → `nonce`, `name` (the machine), `owner{name, email, words}`, `joining` (false: it takes nobody).
+2. `join` with `person{name, email, key}` (`key`: the public key as SubjectPublicKeyInfo DER, base64), `device`
+   (the device's name), `platform` (`mac`, `android`, `ios`, `windows`), `invite?` (the code from a link) and
+   `signature`: the DER ECDSA (SHA-256) signature, base64, of the UTF-8 text
+   `mindmill-join-v1\n<nonce>\n<fingerprint>`, where `fingerprint` is the certificate the guest **saw**, lower case.
+   A signature for another certificate fails with `unauthorized`.
+
+The answer's `status`:
+
+- `admitted`: in. With `name`, `version`, `owner{name, email, words}` and `you{owner, name, email, via (approved/
+  invite/team/open), words}`. `you.owner` is true when the owner marked this key as their own (their other
+  computer): it may then call every method, as a paired phone does.
+- `pending`: the owner decides; keep the connection open. Show `message`, which holds `words`: four words from the
+  guest's key that the owner sees too, to compare. The owner's answer comes as the event `join.decided` (`status`
+  `admitted` with the same fields, or `denied` with `message`, after which the connection closes).
+- `denied`: show `message` (blocked, this Mindmill takes nobody, or only its teams).
+
+**Show who runs what.** Everything from a guest connection runs on someone else's computer: say so on every screen
+("Runs on Anna's MacBook · you're an Operator"). `hello` on the owner's own phones has `owner{name, email, words}`
+and `you{owner: true}`.
+
+### What a guest may do
+
+Per factory, the owner sets a **visibility**: `private` (only the people its rules name) or `network` (listed for
+everyone who may connect, with the owner's defaults on top), and **rules**: who (`person` by key id, `email`, `team`
+of a project, `trusted`: everyone allowed, invited or on a team list, or `everyone`) and **permissions**:
+
+| Permission | Lets them |
+|---|---|
+| `see` | See it in the list |
+| `view` | Its board, status and settings, and its sessions' transcripts |
+| `answer` | Answer its questions; reply to its sessions |
+| `control` | Start, pause, resume and stop it; put items back or skip them |
+| `edit` | Change the settings the owner allows (`editable`) |
+| `couple` | Couple it with a factory of their own (see [Coupling factories](#coupling-factories)) |
+
+Roles are presets: `listed` (see), `viewer` (+view), `operator` (+answer, control), `editor` (+edit), `partner`
+(+couple). An email only counts for someone the owner trusts. With nothing set for a factory, it is private.
+
+A guest may call only these; anything else fails with **`forbidden`** (and a factory they can't see looks like
+`not_found`):
+
+| Method | Needs | Result |
+|---|---|---|
+| `hello` / `state` | | as the `admitted` answer |
+| `factories.shared` | | `factories[]`: `id, name, status, running, owner{}, can[]` (their permissions), plus what `factories.status` gives when they may `view` |
+| `factory.config.get` | `view` | as for the owner, plus `can[]`, `editable[]` (the rule keys they may change) and `owner{}`; `options.scopes` only the factory's own |
+| `factory.config.save` | `edit` | `id`, `rules{}` with only `editable` keys (others: `forbidden`); the name can't change |
+| `action.run` | per action | `factories.status` (see; only theirs), `factory.board`, `factory.get` (view), `factory.answer`, `factory.question.skip` (answer), `factory.start`/`pause`/`resume`/`stop`/`item.requeue`/`item.skip` (control), `factory.update`, `factory.settings` (edit, editable keys only). `params.factory` must be the factory's id |
+| `action.confirm` / `action.cancel` | | only tokens this connection got |
+| `session.get` | `view` | a session one of their factories works in |
+| `session.send` | `answer` | `id`, `text` |
+| `factory.couple` | `couple` | `factory` (theirs), `partnerFactory` (the guest's own factory id), `partnerName`, `items[]` (work items the guest's factory works on now). Send it again at least every 15 minutes while coupled: the owner's factory leaves those items alone until a claim is that old. `coupled: true` |
+| `factory.uncouple` | `couple` | `factory`, `partnerFactory`. `coupled: false` |
+
+Events a guest gets: `factory.changed` (factories they can see), `factories.changed` (what they may see or do
+changed: ask `factories.shared` again) and `join.decided`. Never the owner's other events, and no pushes.
+What a guest does to a factory goes into its history with their name and device.
+
+### Coupling factories
+
+Two factories on the same project, on different people's Mindmills, can work side by side. The guest couples one
+of their own factories with a factory where they have `couple`, and sets, on their side:
+
+- **Their tags:** items with these tags are the partner's; the guest's factory never takes them.
+- **My tags** (optional): the guest's factory only takes items with one of these.
+- **Waits:** "items tagged `ui` wait for `api`": such an item isn't started while an open item tagged `api` is
+  left in the tracker.
+
+Once a minute the guest's Mindmill reads the partner's board (`factory.board`) and leaves alone what it works on,
+waits for or has in review, and sends `factory.couple` with what its own factory works on, so the owner's factory
+leaves those alone too. A Mac shows both: "Works beside Anna's “API”" and "#12 waits for #8".
+
+### The guest's Mindmill (Mac)
+
+Build → Other Mindmills lists Mindmills found nearby and those joined before, each with its owner and whether it
+is connected; under each, the factories it shares with you and your role. A shared factory shows "Runs on <machine>
+· <owner>'s · you're an Operator", its board and questions, and only the buttons the owner allows (Start, Pause,
+Stop, Settings… with only the editable settings). `mindmill://join` links open there. It reconnects by itself, and
+asks again only if the owner removed it.
+
+### The owner's side
+
+The owner's paired phones (never guests) manage it:
+
+| Method | Params | Result |
+|---|---|---|
+| `network.get` | | `owner{}`, `settings{joining, advertise, defaults[] (rules), editable[]}`, `joiningChoices[]{id, title}`, `people[]{id, name, email, status (approved/owner/blocked), via, devices[], words, teams[], connected[], lastSeen}`, `requests[]{id, name, email, device, words, at, waiting, teams[]}`, `invites[]{code, note, expires, usesLeft, link}`, `teams[]{project, title, members, you}` |
+| `network.save` | any of `joining`, `advertise`, `defaults[]`, `editable[]`, `name`, `email` (the owner's own) | as `network.get` |
+| `network.decide` | `request`, `decision` (`allow`, `owner`, `deny`, `block`) | `done` |
+| `network.person` | `id`, `status` or `forget: true` | `done` |
+| `network.suggest` | `query`, `limit?` | `people[]{name, email, source (joined/team/ado/…), who}`: people to name in a rule while typing; `who` is the rule audience to use |
+| `network.invite` | `note?`, `factories?{<id>: role}`, `days?` (7), `uses?` (1) | `code`, `link`, `expires` |
+| `network.invite.revoke` | `code` | `done` |
+| `factory.sharing.get` | `id` | `sharing{visibility, rules[]{id, who{kind, value?}, permissions[]}, editable?}`, `people[]`, `connected[]{id, name, device}`, `editableChoices[]{key, title}`, `roles[]{id, title, summary, permissions[]}` |
+| `factory.sharing.save` | `id`, `sharing{}` | as `factory.sharing.get` |
+
+`network.changed` tells the owner's phones that people, requests or connections changed; a push says when someone
+asks to join while the phone isn't connected (`route: "network"`).
+
+**Team lists** are `knowledgebase/mindmill-team.json` in a project's repository:
+`{"members": [{"name", "email", "key"}]}`. Whoever can push to the repository can add themselves (Mindmill's Settings
+→ Network → Team lists → Add Me), so the repository's own access decides who the team is. Never put anything else
+in it.
+
 ## Messages
 
 JSON text frames, one message each:
@@ -79,7 +206,8 @@ JSON text frames, one message each:
 | Failure | `{"id": "<same>", "error": {"code": "...", "message": "<for the user>"}}` |
 | Event (Mac → phone) | `{"event": "<name>", "data": {...}}` |
 
-Error codes: `unauthorized`, `bad_code`, `bad_params`, `not_found`, `unknown_method` (the Mac's Mindmill is older than
+Error codes: `unauthorized`, `bad_code`, `bad_params`, `not_found`, `forbidden` (someone else's Mindmill asked for
+something its owner doesn't share; show the message), `unknown_method` (the Mac's Mindmill is older than
 the phone's), `unavailable` (the machine can't do it: a feature its platform doesn't have yet, such as meetings on a
 Windows PC; show the message), `failed`.
 
@@ -98,7 +226,7 @@ payload. Headers:
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | `token` | `name`, `version`, `brain` (the AI's name: Claude, Codex…), `scope` (the Mac's current scope), `scopes[]` (`id, title, project, projectTitle, wide`, in the Mac's order, grouped by project), `sections[]`, `instance{id, name}` (the Mindmill instance open on the Mac; see [Instances](#instances)), `launcher` (`{port}` or null; see [Starting Mindmill from the phone](#starting-mindmill-from-the-phone)) |
+| `hello` | `token` | `name`, `version`, `brain` (the AI's name: Claude, Codex…), `scope` (the Mac's current scope), `scopes[]` (`id, title, project, projectTitle, wide`, in the Mac's order, grouped by project), `sections[]`, `instance{id, name}` (the Mindmill instance open on the Mac; see [Instances](#instances)), `launcher` (`{port}` or null; see [Starting Mindmill from the phone](#starting-mindmill-from-the-phone)), `owner{name, email, words}` and `you{owner: true}` (see [Other people's Mindmills](#other-peoples-mindmills)) |
 | `state` | | same as `hello` |
 | `entries.list` | `scope`, `section`, `query?`, `tags?[]`, `limit?` | `entries[]`: `id, section, scope, title, date, summary, tags[], fields{status, kind, owner, due, waiting_on, start, end, work_item, raised_in, proposed_by, reason}` |
 | `entries.search` | `query`, `scope?` | `entries[]` |
@@ -550,6 +678,9 @@ answers `push.register` with `registered: false` and a `message`; the phone carr
 | `meeting.changed` | `meeting, state` | If that meeting is open, `meeting.get` |
 | `voice.changed` | as `voice.config` | The voice settings or key changed on the Mac: use these from now on, and show which engine (`providerName`, or on the phone) the next conversation uses |
 | `skills.changed` | | Skills, plugins or tools changed: refresh those lists |
+| `network.changed` | | Owner's phones: people, join requests or connections changed; `network.get` again |
+| `factories.changed` | | Guests: what they may see or do changed; `factories.shared` again |
+| `join.decided` | as the `join` answer | Guests: the owner let them in or not |
 
 ## Action areas
 

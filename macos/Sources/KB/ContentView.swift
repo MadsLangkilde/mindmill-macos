@@ -18,6 +18,7 @@ struct ContentView: View {
             ClaudeSignInBanner()
             UsageLimitBanner()
             ConnectorBanner()
+            JoinRequestBanner()
         }
         Group {
             if model.showOnboarding {

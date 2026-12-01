@@ -82,9 +82,61 @@ public final class FactoryLoop {
         let remote = engine.remote
         let listening = remote.isRunning || !remote.desktops.isEmpty
         if listening, f.run?.status != before || f.run?.isPaused != paused || f.run?.events.last?.at ?? .distantPast > Date().addingTimeInterval(-1) {
-            remote.broadcast("factory.changed", ["id": .string(f.id), "status": .string(f.run.map { $0.isPaused ? "paused" : $0.status.rawValue } ?? "never")])
+            let data: JSONValue = ["id": .string(f.id), "status": .string(f.run.map { $0.isPaused ? "paused" : $0.status.rawValue } ?? "never")]
+            remote.broadcast("factory.changed", data)
+            engine.network.factoryChanged(f, data)
         }
         if remote.isRunning { remote.factoryQuestionsChanged(id: f.id, count: f.run?.openQuestions.count ?? 0) }
+    }
+
+    /// Changes who else may see and use a factory. Guests connected now get the change at once.
+    public func editSharing(_ id: String, _ edit: (inout FactorySharing) -> Void) {
+        loadIfNeeded()
+        change(id) { f in
+            var s = f.sharing ?? FactorySharing()
+            edit(&s)
+            f.sharing = s
+        }
+        engine.network.refreshGuests()
+    }
+
+    /// Changes which partner factories this one works beside.
+    public func editCouplings(_ id: String, _ edit: (inout [FactoryCoupling]) -> Void) {
+        loadIfNeeded()
+        change(id) { edit(&$0.couplings) }
+    }
+
+    /// A partner factory coupled to this one said what it works on (nil items: it uncoupled).
+    public func partnerClaimed(_ id: String, _ claim: PartnerClaim, remove: Bool = false) {
+        change(id) { f in
+            let known = f.partnerClaims.contains { $0.id == claim.id }
+            f.partnerClaims.removeAll { $0.id == claim.id || !$0.isFresh() }
+            if !remove { f.partnerClaims.append(claim) }
+            if remove || !known {
+                f.run?.log(remove ? "\(claim.owner)'s factory “\(claim.factoryName)” uncoupled."
+                           : "Coupled with \(claim.owner)'s factory “\(claim.factoryName)”: it leaves their work items alone.", kind: .run)
+            }
+        }
+    }
+
+    /// What partners work on now: their boards and the claims they pushed.
+    public func partnerItems(_ f: Factory) -> Set<Int> {
+        CouplingDecisions.partnerItems(boards: f.couplings.compactMap { engine.links.partnerTaken[$0.id] }, claims: f.partnerClaims)
+    }
+
+    /// Items it would take but that wait for others by its couplings' rules, with what they wait for.
+    public func couplingWaits(_ f: Factory) -> [(item: TrackerBacklog.Item, waitsFor: [Int])] {
+        guard !f.couplings.isEmpty, let backlog = tracker.backlog else { return [] }
+        let exclude = FactoryDecisions.excluded(run: f.run, assigning: assigning, withLiveSession: [], otherFactories: list.filter { $0.id != f.id })
+        return FactoryPicker.candidates(backlog, rules: f.rules, exclude: exclude, me: engine.myNames()).compactMap { item in
+            let b = CouplingDecisions.blockers(item, couplings: f.couplings, backlog: backlog.items)
+            return b.isEmpty ? nil : (item, b)
+        }
+    }
+
+    /// A line in a factory's history: who else did something to it.
+    public func note(_ id: String, _ text: String) {
+        change(id) { f in f.run?.log(text, kind: .run) }
     }
 
     /// Questions waiting on the user, across the factories.
@@ -438,7 +490,13 @@ public final class FactoryLoop {
         let live = Set(backlog.items.filter { item in sessions.sessions(forKey: item.sessionKey).contains { !sessions.isArchived($0) } }.map(\.id))
         let exclude = FactoryDecisions.excluded(run: f.run, assigning: assigning, withLiveSession: live,
                                                 otherFactories: list.filter { $0.id != f.id })
-        return FactoryPicker.candidates(backlog, rules: f.rules, exclude: exclude, me: engine.myNames())
+        let picked = FactoryPicker.candidates(backlog, rules: f.rules, exclude: exclude, me: engine.myNames())
+        guard !f.couplings.isEmpty || !f.partnerClaims.isEmpty else { return picked }
+        let partner = partnerItems(f)
+        return picked.filter { item in
+            !CouplingDecisions.leaves(item, couplings: f.couplings, partnerItems: partner)
+                && CouplingDecisions.blockers(item, couplings: f.couplings, backlog: backlog.items).isEmpty
+        }
     }
 
     private func startTask(_ id: String, _ item: TrackerBacklog.Item) {

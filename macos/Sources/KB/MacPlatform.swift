@@ -9,8 +9,10 @@ import Security
 enum MacPlatform {
     /// The engine's platform on this Mac. `AppModel` adds itself as the presenter and the brain's name.
     @MainActor static func make() -> EnginePlatform {
-        EnginePlatform(name: "macOS", machineWord: "Mac", secrets: MacSecrets.shared, transport: MacCompanionTransport(),
-                       pluginRoot: { AppModel.currentPluginLocation.path })
+        var p = EnginePlatform(name: "macOS", machineWord: "Mac", secrets: MacSecrets.shared, transport: MacCompanionTransport(),
+                               pluginRoot: { AppModel.currentPluginLocation.path })
+        p.dialer = MacDialer()
+        return p
     }
 }
 
