@@ -3794,6 +3794,29 @@ def find_pr(root: Path, pr_id: int, pat: str):
     sys.exit(f"kb: no pull request {pr_id} in the Azure DevOps trackers")
 
 
+def pr_states(root: Path, ids) -> list:
+    """Whether each pull request is still active, completed (merged) or abandoned; `unknown` when no tracker has it."""
+    pat = ado_pat()
+    trackers = list(ado_trackers(root).keys())
+    out = []
+    for pr_id in ids:
+        found = None
+        for org, proj in trackers:
+            api = f"https://dev.azure.com/{org}/{urllib.parse.quote(proj)}/_apis"
+            try:
+                found = ado_request("GET", f"{api}/git/pullrequests/{pr_id}?api-version=7.1", pat)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+        if not found:
+            out.append({"id": pr_id, "status": "unknown", "title": ""})
+            continue
+        out.append({"id": pr_id, "status": found.get("status", "unknown"), "title": found.get("title", ""),
+                    "closed": found.get("closedDate", "")})
+    return out
+
+
 def cmd_pr(a) -> int:
     root = kb_root()
     try:
@@ -3818,6 +3841,14 @@ def cmd_pr(a) -> int:
             for p in data["prs"]:
                 state = "ready" if not p["blockers"] else "; ".join(p["blockers"])
                 print(f"!{p['id']}\t{p['repo']}\t{p['title']}\t{p['open_threads']} open comments\t{state}")
+            return 0
+        if a.action == "state":
+            data = {"prs": pr_states(root, a.ids)}
+            if a.json:
+                print(json.dumps(data, indent=2, ensure_ascii=False))
+                return 0
+            for p in data["prs"]:
+                print(f"!{p['id']}\t{p['status']}\t{p['title']}")
             return 0
         pat = ado_pat()
         org, proj, owners, api, pr = find_pr(root, a.id, pat)
@@ -8571,6 +8602,9 @@ def main(argv: list[str]) -> int:
     prck.add_argument("--requeue", action="store_true", help="run failed, expired or stuck builds again")
     prck.add_argument("--requeue-expired", action="store_true", help="run only expired builds again")
     prck.add_argument("--json", action="store_true")
+    prst = prs.add_parser("state", help="whether pull requests are active, completed (merged) or abandoned")
+    prst.add_argument("ids", type=int, nargs="+")
+    prst.add_argument("--json", action="store_true")
     prsh = prs.add_parser("show", help="a pull request with its comment threads")
     prsh.add_argument("id", type=int)
     prsh.add_argument("--json", action="store_true")

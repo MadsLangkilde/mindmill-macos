@@ -241,3 +241,46 @@ public enum PRBlocker {
     public static let mergeChecking = "The merge is still being checked"
     public static let conflicts = "It has merge conflicts"
 }
+
+/// `kb pr state --json`: whether pull requests someone reviews are still open. A review session is done only when
+/// its pull request is completed (merged) or abandoned, never because the user voted.
+public enum ReviewedPR {
+    public enum Status: String, Codable, Sendable {
+        case active, completed, abandoned, unknown
+
+        public var isClosed: Bool { self == .completed || self == .abandoned }
+    }
+
+    /// How often open review sessions' pull requests are looked up.
+    public static let interval: TimeInterval = 10 * 60
+
+    public static func decode(_ json: String) throws -> [Int: Status] {
+        struct File: Decodable {
+            struct PR: Decodable { var id: Int; var status: String }
+            var prs: [PR]
+        }
+        let f = try JSONDecoder().decode(File.self, from: Data(json.utf8))
+        return Dictionary(f.prs.map { ($0.id, Status(rawValue: $0.status) ?? .unknown) }, uniquingKeysWith: { _, b in b })
+    }
+
+    /// Whether to look again: a review session that hasn't been looked up yet, or the interval has passed.
+    public static func due(ids: Set<Int>, known: Set<Int>, fetched: Date?, now: Date = Date()) -> Bool {
+        guard !ids.isEmpty else { return false }
+        if !ids.isSubset(of: known) { return true }
+        guard let fetched else { return true }
+        return now.timeIntervalSince(fetched) >= interval
+    }
+
+    /// The pull requests that closed since the last look, for telling the user.
+    public static func newlyClosed(before: [Int: Status], after: [Int: Status]) -> [Int] {
+        after.filter { $0.value.isClosed && before[$0.key]?.isClosed != true }.map(\.key).sorted()
+    }
+
+    public static func reason(_ id: Int, _ status: Status?) -> String {
+        switch status {
+        case .completed?: "!\(id) was merged."
+        case .abandoned?: "!\(id) was abandoned."
+        default: "!\(id) no longer waits for your review."
+        }
+    }
+}

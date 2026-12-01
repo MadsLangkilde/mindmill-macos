@@ -81,3 +81,25 @@ struct TrackerTaskTests {
         #expect(b.items[0].hasLooseTasks)
     }
 }
+
+@Suite struct ReviewedPRTests {
+    @Test func decodesStatesAndTellsWhatClosed() throws {
+        let s = try ReviewedPR.decode(#"{"prs": [{"id": 1, "status": "active"}, {"id": 2, "status": "completed"}, {"id": 3, "status": "odd"}]}"#)
+        #expect(s == [1: .active, 2: .completed, 3: .unknown])
+        #expect(ReviewedPR.newlyClosed(before: [1: .active, 2: .completed], after: [1: .abandoned, 2: .completed]) == [1])
+        #expect(ReviewedPR.newlyClosed(before: [:], after: [4: .completed]) == [4])
+        #expect(ReviewedPR.reason(2, .completed) == "!2 was merged.")
+    }
+
+    @Test func looksAgainForNewSessionsAndAfterTheInterval() {
+        let now = Date()
+        #expect(ReviewedPR.due(ids: [1], known: [], fetched: now, now: now))
+        #expect(!ReviewedPR.due(ids: [1], known: [1], fetched: now.addingTimeInterval(-60), now: now))
+        #expect(ReviewedPR.due(ids: [1], known: [1], fetched: now.addingTimeInterval(-ReviewedPR.interval), now: now))
+        #expect(!ReviewedPR.due(ids: [], known: [], fetched: nil, now: now))
+    }
+
+    @Test func aReviewNeverOffersToArchiveAfterTheVote() {
+        #expect(ReviewVote.askAtTheEnd(7).contains("never offer to archive"))
+    }
+}

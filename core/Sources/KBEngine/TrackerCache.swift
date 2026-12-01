@@ -125,6 +125,34 @@ public final class TrackerCache {
         do { return .success(try await cli.run(args)) } catch { return .failure(error) }
     }
 
+    /// Whether the pull requests of open review sessions are still active, completed or abandoned.
+    public private(set) var reviewStates: [Int: ReviewedPR.Status] = [:]
+    @ObservationIgnored private var reviewStatesFetched: Date?
+    @ObservationIgnored private var reviewStatesLoading = false
+
+    /// Looks the pull requests up again every `ReviewedPR.interval`, and at once for a new review session. One
+    /// that closed since is reported, and its session then asks whether to archive it.
+    public func refreshReviewStates(_ ids: Set<Int>, force: Bool = false) {
+        guard !reviewStatesLoading,
+              force || ReviewedPR.due(ids: ids, known: Set(reviewStates.keys), fetched: reviewStatesFetched) else { return }
+        reviewStatesLoading = true
+        let cli = engine.cli
+        Task { [weak self] in
+            let result = await Self.run(cli, ["pr", "state"] + ids.sorted().map(String.init) + ["--json"])
+            guard let self else { return }
+            reviewStatesLoading = false
+            reviewStatesFetched = Date()
+            guard let states = try? ReviewedPR.decode(try result.get()) else { return }
+            let before = reviewStates
+            reviewStates.merge(states) { _, new in new }
+            for id in ReviewedPR.newlyClosed(before: before, after: states) {
+                guard let s = engine.sessions.sessions(forKey: "pr:\(id)").first, s.archived == nil else { continue }
+                engine.report("\(ReviewedPR.reason(id, states[id])) Its review session asks whether to archive it.")
+            }
+            engine.sessions.noteDoneSessions()
+        }
+    }
+
     /// Everything at once: after starting a factory, or the Sync button.
     public func refreshAll() {
         refreshBacklog(force: true)

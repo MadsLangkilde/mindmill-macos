@@ -87,8 +87,19 @@ extension SessionHub {
                 $0 !== s && $0.role != .member && ($0.about?.hasPrefix("wi:") ?? false) && linkedPRs($0).contains { $0.id == id }
             }
         }
-        if let id = Self.number(about, "pr:"), let work = myWork { return !work.reviews.contains { $0.id == id } && quiet }
+        if let id = Self.number(about, "pr:") {
+            // A vote (wait for author, reject) is no end: only a merged or abandoned pull request is.
+            guard let st = engine.tracker.reviewStates[id] else { return false }
+            if st != .unknown { return st.isClosed }
+            return !(myWork?.reviews.contains { $0.id == id } ?? true) && Date().timeIntervalSince(s.updated) > 86_400
+        }
         return false
+    }
+
+    /// Looks up the pull requests of open review sessions now and then, so a merge is noticed.
+    public func watchReviews() {
+        let ids = Set(buildSessions.filter { $0.role != .member && $0.archived == nil }.compactMap { Self.number($0.about ?? "", "pr:") })
+        engine.tracker.refreshReviewStates(ids)
     }
 
     /// A conflict or build problem on the session's open pull request.
@@ -109,8 +120,9 @@ extension SessionHub {
         } else if about.hasPrefix("mypr:") {
             known = pullRequests != nil
         } else if let id = Self.number(about, "pr:") {
-            known = myWork != nil
-            reviewing = myWork?.reviews.contains { $0.id == id } ?? false
+            let st = engine.tracker.reviewStates[id]
+            known = st != nil || myWork != nil
+            reviewing = (myWork?.reviews.contains { $0.id == id } ?? false) || (st.map { !$0.isClosed && $0 != .unknown } ?? true)
         }
         let linked = s.role != .member && ["wi:", "mypr:", "pr:"].contains { about.hasPrefix($0) }
         let pr = linkedPR(s).map(Self.prState)
@@ -178,7 +190,7 @@ extension SessionHub {
             if let c = pullRequests?.closed.first(where: { $0.id == id }) { return "!\(id) is \(c.completed ? "completed" : "abandoned")." }
             return "!\(id) is no longer open."
         }
-        if let id = Self.number(about, "pr:") { return "!\(id) no longer waits for your review." }
+        if let id = Self.number(about, "pr:") { return ReviewedPR.reason(id, engine.tracker.reviewStates[id]) }
         return "Its work is done."
     }
 

@@ -594,6 +594,23 @@ class FollowupBacklogSettingsTest(KbTestCase):
             kb.ado_request, kb.ado_pat = orig
         self.assertEqual(sent, [[{"op": "add", "path": "/fields/System.Tags", "value": "Android; Release; bff"}]])
 
+    def test_pr_state_tells_merged_abandoned_and_missing(self):
+        import urllib.error
+        self.cli("settings", "set", "tracker", json.dumps({"kind": "azure-devops", "organization": "O", "project": "P"}))
+
+        def fake(method, url, pat, body=None, content_type="application/json"):
+            pid = int(url.split("/pullrequests/")[1].split("?")[0])
+            if pid == 3:
+                raise urllib.error.HTTPError(url, 404, "nope", {}, None)
+            return {"pullRequestId": pid, "status": {1: "completed", 2: "abandoned"}[pid], "title": f"PR {pid}"}
+        orig = (kb.ado_request, kb.ado_pat)
+        kb.ado_request, kb.ado_pat = fake, (lambda: "pat")
+        try:
+            states = kb.pr_states(self.root, [1, 2, 3])
+        finally:
+            kb.ado_request, kb.ado_pat = orig
+        self.assertEqual([(p["id"], p["status"]) for p in states], [(1, "completed"), (2, "abandoned"), (3, "unknown")])
+
     def test_pr_list_without_azure_devops_is_empty_and_needs_no_pat(self):
         orig = kb.ado_pat
         kb.ado_pat = lambda: self.fail("no PAT is needed without an Azure DevOps tracker")

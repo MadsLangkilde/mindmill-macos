@@ -140,6 +140,9 @@ public enum ReviewVote: String, CaseIterable, Sendable, Identifiable {
 
     /// Added to every review: it ends by asking which vote to cast, whatever was posted or skipped.
     public static func askAtTheEnd(_ prID: Int) -> String {
-        "When you've gone through every finding (posted or skipped), always end by asking which vote to cast, even if the review skill says to offer it only sometimes: a short line on what was posted, then a choices block with `Approve`, `Approve with suggestions`, `Wait for author`, `Reject` and `Don't vote`, your recommendation first and marked (Recommended). Cast it with `kb pr vote \(prID) --vote <approve | approve-with-suggestions | wait-for-author | reject>` only after I pick one."
+        "When you've gone through every finding (posted or skipped), always end by asking which vote to cast, even if the review skill says to offer it only sometimes: a short line on what was posted, then a choices block with `Approve`, `Approve with suggestions`, `Wait for author`, `Reject` and `Don't vote`, your recommendation first and marked (Recommended). Cast it with `kb pr vote \(prID) --vote <approve | approve-with-suggestions | wait-for-author | reject>` only after I pick one. " + afterVote
     }
+
+    /// A vote doesn't end a review: the author may answer and ask for another round.
+    public static let afterVote = "After the vote, never offer to archive this session, whatever the vote: the author may change the pull request and ask for another round here. Mindmill watches the pull request and asks me about archiving once it is merged or abandoned."
 }

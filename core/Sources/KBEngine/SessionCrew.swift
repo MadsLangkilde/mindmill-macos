@@ -65,6 +65,7 @@ extension SessionHub {
         engine.factories.tick()
         engine.scans.tick()
         for hook in onTick { hook() }
+        watchReviews()
         noteDoneSessions()
         refreshLandings()
         let state = crewSnapshot()
