@@ -151,8 +151,11 @@ public enum ClaudeModes {
         Never commit, push, or create work items or anything else outside this machine without the user's explicit yes in this conversation.
         \(sync)
         """
-        return s + "\n" + capture()
+        return s + "\n" + artifacts + "\n" + capture()
     }
+
+    /// Claude only: artifacts about a scope's architecture are kept as links the user and later sessions find again.
+    public static let artifacts = "**Claude artifacts.** Index lines marked `[artifact: <url>]` are saved links to Claude artifacts (pages, diagrams, designs) about the architecture; when one matters to the task, read it with your Artifact tool (`action: read`, `url`) before relying on it. When you publish an artifact that explains or designs part of the project (architecture, a flow, a data model), offer to keep its link with a choices block (`Save the link under Architecture (Recommended)`, `Don't save it`); on yes run `kb artifact add --title \"<title>\" --summary \"<one line>\" --url <its url>`. Never save links to artifacts that hold secrets or personal data."
 
     /// Added to a session's prompt in Build mode: who it is among the sessions, and how it talks to the others.
     public static func crew(role: SessionRole, sessionID: String, leadTitle: String?, leadID: String?, project: String?,
@@ -308,7 +311,7 @@ public enum ClaudeModes {
     }
 
     /// A diagram helper: answers each request with one Mermaid diagram.
-    public static let diagram = "You draw diagrams for documentation as Mermaid source. Each message describes a diagram, maybe with the current source to change. Reply with exactly one fenced ```mermaid block and nothing else: valid Mermaid 10 syntax, short labels, no styling or themes. When the description names parts of the user's code or systems you can look up, read them (Read, Grep, Glob, `kb search`) so the diagram is right. Reply `OK` to `Reply OK.`."
+    public static let diagram = "You draw diagrams for documentation as Mermaid source. Each message describes a diagram, maybe with the current source to change. Reply with exactly one fenced ```mermaid block and nothing else: valid Mermaid 11 syntax, short labels, no styling or themes. For a system's parts and how they connect, prefer `architecture-beta` (groups, services with the built-in icons cloud, database, disk, internet, server, and edges like `a:R --> L:b`) or `C4Context`; use `flowchart`, `sequenceDiagram`, `classDiagram`, `erDiagram`, `stateDiagram-v2` or `block-beta` where those fit better. When the description names parts of the user's code or systems you can look up, read them (Read, Grep, Glob, `kb search`) so the diagram is right. Reply `OK` to `Reply OK.`."
 
     public static let email =
         "When the user's message is `scan`, run the mindmill:email skill and reply with exactly one line: `EMAIL <n> proposed, <m> skipped, <d> discussions updated` (plus the most urgent item), or `ERROR <reason>`. Reply to any other message with `OK` and do nothing else."

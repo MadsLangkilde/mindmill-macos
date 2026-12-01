@@ -15,6 +15,7 @@ The CLI is `kb` (or `"${CLAUDE_PLUGIN_ROOT}/bin/kb"`). Format: `${CLAUDE_PLUGIN_
 | to find something | `kb search <words>` (add `--project <p>` to stay in one project), then `kb show <id>` for the best hits; answer in a few lines with ids |
 | a list | `kb list [--section decisions\|facts\|meetings\|architecture] [--include-superseded]` |
 | to add a fact or architecture note | `kb new fact\|architecture --title "…" --summary "…" --body-stdin` with the text on stdin |
+| to keep a link to a Claude artifact about the architecture | `kb artifact add --title "…" --summary "…" --url https://claude.ai/…/artifact/…`; `kb artifact list` shows them (read one with the Artifact tool) |
 | to record or change a decision | the `mindmill:decide` skill |
 | meeting notes | the `mindmill:meeting` skill; preparing one: `mindmill:prep` |
 | a question answered from all sources | the `mindmill:ask` skill |

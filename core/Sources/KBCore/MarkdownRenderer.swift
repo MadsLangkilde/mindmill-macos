@@ -588,7 +588,7 @@ public struct MarkdownRenderer {
     // MARK: Page
 
     /// A complete HTML document styled with the system font, following light/dark appearance.
-    public static let mermaidScript = "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"
+    public static let mermaidScript = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
 
     public static func page(body: String, accentHex: String? = nil) -> String {
         let accent = accentHex ?? "#0a64d8"
@@ -787,5 +787,10 @@ public enum MermaidBlocks {
         ("Class", "classDiagram\n    class Repository {\n        +load()\n    }\n    Repository <|-- ReadingRepository"),
         ("State", "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Connecting\n    Connecting --> Connected\n    Connected --> [*]"),
         ("Entities", "erDiagram\n    DEVICE ||--o{ READING : records\n    READING }o--|| PRODUCT : of"),
+        ("Architecture", "architecture-beta\n    group cloud(cloud)[Cloud]\n    service api(server)[API] in cloud\n    service db(database)[Database] in cloud\n    service app(internet)[App]\n    app:R --> L:api\n    api:R --> L:db"),
+        ("C4 Context", "C4Context\n    Person(user, \"User\")\n    System(app, \"App\", \"What the user works in\")\n    System_Ext(api, \"Backend\", \"Serves the data\")\n    Rel(user, app, \"Uses\")\n    Rel(app, api, \"Calls\", \"HTTPS\")"),
+        ("Block", "block-beta\n    columns 3\n    UI Logic Data\n    UI --> Logic\n    Logic --> Data"),
+        ("Mind Map", "mindmap\n  root((System))\n    App\n      Screens\n      State\n    Backend\n      API\n      Storage"),
+        ("Timeline", "timeline\n    title Releases\n    Q1 : First version\n    Q2 : Sync : Offline mode"),
     ]
 }

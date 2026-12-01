@@ -22,6 +22,9 @@ struct DetailView: View {
             MultiSelectionView(ids: model.multiSelection)
         } else if model.sidebarSelection == .project, !model.isSearching, let p = model.project {
             ProjectDetail(project: p)
+        } else if model.sidebarSelection == .section(.architecture), model.architectureTab == .diagrams, !model.isSearching,
+                  let scope = model.projectID {
+            DiagramDetail(scope: scope)
         } else if model.sidebarSelection == .section(.architecture), model.architectureTab == .docs, !model.isSearching,
                   let scope = model.projectID {
             if let doc = model.projectDoc(scope, model.selectedProjectDoc) {
@@ -96,6 +99,7 @@ struct EntryDetailView: View {
                 ConflictBanner(conflict: conflict)
             }
             EntryActionBanner(doc: doc)
+            ArtifactBanner(doc: doc)
             if model.isEditing {
                 ScrollView(.vertical) {
                     EntryHeader(doc: doc, isEditing: true)

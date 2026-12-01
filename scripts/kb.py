@@ -1160,6 +1160,8 @@ def line_for(e: Entry, with_summary: bool = True) -> str:
         bits.append(e.date)
     head = " ".join(bits)
     tag = " [proposed]" if e.status == "proposed" else ""
+    if e.get("kind") == "artifact" and e.get("url"):
+        tag += f" [artifact: {e.get('url')}]"
     s = f" — {e.summary}" if with_summary and e.summary else ""
     return f"- {head} **{e.title}**{tag}{s}"
 
@@ -1788,6 +1790,48 @@ def cmd_new(a) -> int:
     print(new_id)
     print(path)
     return 0
+
+
+ARTIFACT_HOSTS = ("claude.ai", "www.claude.ai", "claude.site")
+
+
+def artifact_url(url: str) -> str:
+    """A Claude artifact link, cleaned; exits when it isn't one."""
+    u = urllib.parse.urlparse(url.strip())
+    if u.scheme != "https" or u.hostname not in ARTIFACT_HOSTS:
+        sys.exit("kb: that isn't a Claude artifact link (https://claude.ai/... or https://claude.site/...)")
+    if u.hostname != "claude.site" and "artifact" not in u.path:
+        sys.exit("kb: that claude.ai link isn't an artifact (its path has no /artifact/)")
+    return urllib.parse.urlunparse(u._replace(fragment=""))
+
+
+def artifact_entries(root: Path, project: str | None) -> list:
+    entries = project_entries(root, project) if project else all_entries(root)
+    return [e for e in entries if e.section == "architecture" and e.get("kind") == "artifact" and e.get("url")]
+
+
+def cmd_artifact(a) -> int:
+    """Links to Claude artifacts about a scope's architecture, kept as architecture notes (kind: artifact, url)."""
+    root = kb_root()
+    if a.action == "list":
+        found = artifact_entries(root, a.project)
+        if a.json:
+            print(json.dumps([{"id": e.id, "title": e.title, "url": e.get("url"), "summary": e.summary, "date": e.date}
+                              for e in found], indent=2, ensure_ascii=False))
+            return 0
+        for e in found:
+            print(f"{e.id}\t{e.get('url')}\t{e.title}" + (f" — {e.summary}" if e.summary else ""))
+        return 0
+    url = artifact_url(a.url)
+    pid = a.project or current_project_id(root)
+    for e in artifact_entries(root, pid):
+        if e.get("url") == url:
+            print(e.id)
+            print(e.path)
+            return 0
+    a.kind = "architecture"
+    a.field = (a.field or []) + ["kind=artifact", f"url={url}"]
+    return cmd_new(a)
 
 
 def mark_superseded(root: Path, old_id: str, new_id: str) -> None:
@@ -8134,6 +8178,15 @@ def main(argv: list[str]) -> int:
     n = sub.add_parser("new")
     entry_args(n, list(KIND_TO_SECTION))
 
+    ar = sub.add_parser("artifact", help="links to Claude artifacts about the architecture: add, list")
+    ars = ar.add_subparsers(dest="action", required=True)
+    ara = ars.add_parser("add", help="save a Claude artifact's link as an architecture note (once per link)")
+    entry_args(ara)
+    ara.add_argument("--url", required=True, help="https://claude.ai/.../artifact/... or https://claude.site/...")
+    arl = ars.add_parser("list", help="the saved artifact links")
+    arl.add_argument("--project", "--scope", dest="project")
+    arl.add_argument("--json", action="store_true")
+
     ib = sub.add_parser("inbox", help="Claude's proposals waiting for approval")
     ibs = ib.add_subparsers(dest="action", required=True)
     iba = ibs.add_parser("add")
@@ -8869,7 +8922,7 @@ def main(argv: list[str]) -> int:
         return run_hook(a.event)
     return {
         "context": cmd_context, "resolve": cmd_resolve, "list": cmd_list, "search": cmd_search,
-        "show": cmd_show, "new": cmd_new, "supersede": cmd_supersede, "lint": cmd_lint,
+        "show": cmd_show, "new": cmd_new, "artifact": cmd_artifact, "supersede": cmd_supersede, "lint": cmd_lint,
         "register": cmd_register, "open": cmd_open, "commit": cmd_commit, "inbox": cmd_inbox,
         "backlog": cmd_backlog, "tracker": cmd_tracker, "sprint": cmd_sprint, "work": cmd_work, "layout": cmd_layout, "followup": cmd_followup, "settings": cmd_settings, "tools": cmd_tools, "today": cmd_today,
         "sources": cmd_sources, "delete": cmd_delete, "move": cmd_move, "calendar": cmd_calendar,

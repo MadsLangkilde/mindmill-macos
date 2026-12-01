@@ -333,6 +333,10 @@ final class AppModel {
     /// Bumped when skills, plugins or tools change.
     var skillsRevision = 0
     var architectureTab: ArchitectureTab = .notes
+    /// The diagram shown under Architecture → Diagrams (`ArchitectureDiagram.id`).
+    var selectedDiagram: String?
+    /// Project docs' text, read for Architecture → Diagrams, by scope.
+    var docTexts: [String: [(path: String, title: String, text: String)]] = [:]
     var projectDocs: [String: ProjectDocList] = [:]
     var projectDocsLoading: Set<String> = []
     var projectDocsError: [String: String] = [:]

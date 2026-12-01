@@ -594,6 +594,19 @@ class FollowupBacklogSettingsTest(KbTestCase):
             kb.ado_request, kb.ado_pat = orig
         self.assertEqual(sent, [[{"op": "add", "path": "/fields/System.Tags", "value": "Android; Release; bff"}]])
 
+    def test_artifact_links_are_saved_once_listed_and_shown_in_context(self):
+        bad = self.cli("artifact", "add", "--title", "X", "--url", "https://example.com/artifact/1")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("isn't a Claude artifact", bad.stderr)
+        url = "https://claude.ai/code/artifact/0b1c2d3e"
+        one = self.cli("artifact", "add", "--title", "Login flow", "--summary", "How sign-in works", "--url", url + "#top")
+        self.assertEqual(one.returncode, 0, one.stderr)
+        again = self.cli("artifact", "add", "--title", "Login flow again", "--url", url)
+        self.assertEqual(one.stdout.split()[0], again.stdout.split()[0])
+        listed = json.loads(self.cli("artifact", "list", "--json").stdout)
+        self.assertEqual([(e["title"], e["url"]) for e in listed], [("Login flow", url)])
+        self.assertIn(f"[artifact: {url}]", self.cli("context").stdout)
+
     def test_pr_state_tells_merged_abandoned_and_missing(self):
         import urllib.error
         self.cli("settings", "set", "tracker", json.dumps({"kind": "azure-devops", "organization": "O", "project": "P"}))

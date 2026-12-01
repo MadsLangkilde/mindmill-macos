@@ -139,6 +139,9 @@ public enum Brain {
         return n
     }
 
+    /// Whether the brain is Claude: Claude artifacts, and the Artifact tool to read them, only exist there.
+    public static var isClaude: Bool { AISetup.migrated(defaults: .standard).brainProvider == .claudeCode }
+
     /// After the setup changes.
     static func forget() { cached = nil }
 }

@@ -4,7 +4,7 @@ import KBEngine
 import SwiftUI
 
 enum ArchitectureTab: String {
-    case notes, docs
+    case notes, diagrams, docs, artifacts
 }
 
 struct DocScanRequest: Identifiable, Equatable {
@@ -116,9 +116,13 @@ struct ArchitectureView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            Picker("Show", selection: $model.architectureTab) {
+            Picker("Show", selection: Binding(get: {
+                model.architectureTab == .artifacts && !Brain.isClaude ? .notes : model.architectureTab
+            }, set: { model.architectureTab = $0 })) {
                 Text("Notes").tag(ArchitectureTab.notes)
-                Text("Project Docs").tag(ArchitectureTab.docs)
+                Text("Diagrams").tag(ArchitectureTab.diagrams)
+                Text("Docs").tag(ArchitectureTab.docs)
+                if Brain.isClaude { Text("Artifacts").tag(ArchitectureTab.artifacts) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -126,7 +130,10 @@ struct ArchitectureView: View {
             .padding(.top, 8)
             switch model.architectureTab {
             case .notes: EntryListView(project: project, section: .architecture)
+            case .diagrams: DiagramGalleryList(project: project)
             case .docs: ProjectDocsList(project: project)
+            case .artifacts:
+                if Brain.isClaude { ArtifactLinksList(project: project) } else { EntryListView(project: project, section: .architecture) }
             }
         }
     }
