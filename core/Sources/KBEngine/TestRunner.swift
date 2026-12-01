@@ -514,9 +514,11 @@ public final class TestRunner {
         case .apk:
             step("Building the APK…")
             let started = Date()
-            let r = await run(t.buildCommand ?? (FileManager.default.fileExists(atPath: cwd.appendingPathComponent("gradlew").path) ? "./gradlew assembleDebug" : "gradle assembleDebug"))
-            guard r.code == 0, let apk = Self.newestFile(in: cwd, suffix: ".apk", after: started) else {
-                return failed(&d, "The build failed. See the log in Test.")
+            let command = t.buildCommand ?? (FileManager.default.fileExists(atPath: cwd.appendingPathComponent("gradlew").path) ? "./gradlew assembleDebug" : "gradle assembleDebug")
+            let r = await run(command)
+            guard r.code == 0 else { return failed(&d, "The build failed. See the log in Test.") }
+            guard let apk = Self.builtAPK(in: cwd, since: started, command: command) else {
+                return failed(&d, "The build finished but made no APK. See the log in Test.")
             }
             let dest = dir.appendingPathComponent(apk.lastPathComponent)
             try? FileManager.default.removeItem(at: dest)
@@ -641,15 +643,37 @@ public final class TestRunner {
     }
 
     /// The newest file (or folder) whose name ends in `suffix`, changed after `after`.
-    public nonisolated static func newestFile(in dir: URL, suffix: String, after: Date, directories: Bool = false) -> URL? {
+    public nonisolated static func newestFile(in dir: URL, suffix: String, after: Date, directories: Bool = false,
+                                              where keep: (URL) -> Bool = { _ in true }) -> URL? {
         guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey]) else { return nil }
         var best: (URL, Date)?
         for case let url as URL in e where url.lastPathComponent.hasSuffix(suffix) {
             if directories { e.skipDescendants() }
             let m = modified(url)
-            if m >= after, url.path.contains(".app/") == false, best.map({ m > $0.1 }) ?? true { best = (url, m) }
+            if m >= after, url.path.contains(".app/") == false, keep(url), best.map({ m > $0.1 }) ?? true { best = (url, m) }
         }
         return best?.0
+    }
+
+    /// The APK a build made: the one it wrote, or, when Gradle had nothing to redo ("UP-TO-DATE") and left the last one
+    /// as it was, that one in the module's and variant's outputs (`:composeApp:assembleDebug` →
+    /// `composeApp/build/outputs/apk/…/debug/`).
+    public nonisolated static func builtAPK(in dir: URL, since: Date, command: String) -> URL? {
+        if let fresh = newestFile(in: dir, suffix: ".apk", after: since) { return fresh }
+        let task = command.firstMatch(of: #/(?:^|\s)(:?[\w.\-]+(?::[\w.\-]+)*:)?(?:assemble|install|package)(\w*)/#)
+        let module = task?.1.map { String($0).split(separator: ":").joined(separator: "/") }.flatMap { $0.isEmpty ? nil : "/\($0)/" } ?? "/"
+        let variant = task.map { String($0.2).lowercased() }.flatMap { $0.isEmpty ? nil : $0 }
+        let outputs = dir.standardizedFileURL.path
+        func inOutputs(_ url: URL) -> Bool {
+            let rest = String(url.standardizedFileURL.path.dropFirst(outputs.count))
+            guard let at = rest.range(of: "/build/outputs/apk/") else { return false }
+            return ("/" + rest[..<at.lowerBound].drop(while: { $0 == "/" }) + "/").hasSuffix(module)
+        }
+        if let variant, let match = newestFile(in: dir, suffix: ".apk", after: .distantPast,
+                                               where: { inOutputs($0) && variant.hasSuffix($0.deletingLastPathComponent().lastPathComponent.lowercased()) }) {
+            return match
+        }
+        return newestFile(in: dir, suffix: ".apk", after: .distantPast, where: inOutputs)
     }
 
     /// A call against one of this machine's local services, for a backend preview.
@@ -788,6 +812,8 @@ public final class TestRunner {
         card.platform = delivery?.platform
         center.add(card)
         remote.broadcast("review.card", card.json, platform: card.platform)
+        // Only a session's or factory's work waits for a verdict; a build someone asked for shows on Test as it goes.
+        guard session != nil || factory != nil else { return }
         if let note = PushNote.from(event: "review.card", data: card.json) { remote.sendPush(note) }
         engine.platform.notifier?.notify(title: "Ready for review", body: card.title, action: "review")
     }
@@ -966,8 +992,9 @@ public final class TestRunner {
         case "test.installed":
             guard let id = p["delivery"]?.string, var d = center.deliveries.first(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
             let ok = p["ok"]?.bool ?? false
-            d.state = ok ? .installed : .failed
-            d.message = p["message"]?.string ?? (ok ? "Installed on the phone." : "Installing on the phone failed.")
+            // A build the phone didn't install is still a good build: it stays there to install again.
+            d.state = ok ? .installed : .sent
+            d.message = ok ? p["message"]?.string ?? "Installed on the phone." : TestDelivery.installProblem(p["message"]?.string)
             center.update(d)
             if ok { center.editTarget(d.scope, d.target) { $0.confirm("install-allowed", true) } }
             return ["noted": true]

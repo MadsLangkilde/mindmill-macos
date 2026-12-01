@@ -18,6 +18,10 @@ public enum ClaudeEvent: Equatable, Sendable {
     case commands([String])
     /// Tool calls the permission settings refused during the turn, as `Tool(detail)`.
     case denied([String])
+    /// The plan's usage limits, as Claude Code reports them with each turn.
+    case usage(ClaudeUsage)
+    /// The turn ended because a usage limit is reached; its `turnResult` follows.
+    case limited(ClaudeLimit)
     /// The end of a turn. `text` is the turn's reply.
     case turnResult(text: String, isError: Bool, tag: String?)
     case error(String)
@@ -34,9 +38,10 @@ public enum ClaudeStreamLine: Equatable, Sendable {
     case toolDetail(name: String, summary: String)
     case commands([String])
     case denied([String])
+    case usage(ClaudeUsage)
     case result(text: String, isError: Bool)
 
-    /// Parses one stdout line. Lines the app ignores (hooks, rate limits, tool results) give `[]`.
+    /// Parses one stdout line. Lines the app ignores (hooks, tool results) give `[]`.
     public static func parse(_ line: String) -> [ClaudeStreamLine] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
@@ -69,6 +74,9 @@ public enum ClaudeStreamLine: Equatable, Sendable {
                     return []
                 }
             }
+        case "rate_limit_event":
+            guard let info = json["rate_limit_info"] as? [String: Any], let u = ClaudeUsage.parse(info) else { return [] }
+            return [.usage(u)]
         case "stream_event":
             guard let event = json["event"] as? [String: Any], event["type"] as? String == "content_block_delta",
                   let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",

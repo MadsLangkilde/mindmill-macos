@@ -574,6 +574,8 @@ struct SessionView: View {
                         .help("Send your last message again")
                     }
                 }
+            case .limit:
+                LimitLine(text: item.text)
             case .status, .tool:
                 Text(item.text).font(.caption).foregroundStyle(.secondary)
             }
@@ -730,6 +732,14 @@ struct SessionView: View {
 
     private var inputBar: some View {
         VStack(spacing: 0) {
+        if let limit = model.engine.usage.limit {
+            Label("You can send again when \(Brain.name)'s \(limit.name.dropFirst(4)) resets at \(ClaudeLimit.when(limit.resetsAt ?? limit.resumeAt))."
+                  + (session.limitStopped ? " This session carries on by itself then." : ""), systemImage: "hourglass")
+                .font(.callout).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.top, 8)
+        }
         PendingAttachments(session: session)
         HStack(alignment: .bottom, spacing: 8) {
             TextField(session.chat.items.isEmpty ? "Describe the task, or type / for a skill…" : "Reply…",
@@ -777,7 +787,8 @@ struct SessionView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.title2)
             }
             .buttonStyle(.borderless)
-            .disabled(session.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.pendingAttachments.isEmpty)
+            .disabled((session.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.pendingAttachments.isEmpty)
+                      || model.engine.usage.limit != nil)
             .keyboardShortcut(.return, modifiers: [.command])
             .padding(.bottom, 10)
         }
@@ -795,6 +806,7 @@ struct SessionView: View {
     }
 
     private func submit() {
+        guard model.engine.usage.limit == nil else { return }
         if let pick = currentSuggestion, session.input.hasPrefix("/"), !session.input.contains(" "), pick.command != session.input {
             session.input = pick.command + " "
             return

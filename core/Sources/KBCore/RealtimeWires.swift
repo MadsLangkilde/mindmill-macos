@@ -167,6 +167,10 @@ public struct GeminiLiveWire: RealtimeWire {
                 ],
                 "systemInstruction": ["parts": [["text": .string(instructions)]]],
                 "tools": [["functionDeclarations": .array(declarations)]],
+                // A knock or a clink mustn't cut it off mid-sentence: only speech that lasts counts as the user.
+                "realtimeInputConfig": ["automaticActivityDetection": [
+                    "startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "prefixPaddingMs": 300,
+                ]],
                 "inputAudioTranscription": [:],
                 "outputAudioTranscription": [:],
             ],

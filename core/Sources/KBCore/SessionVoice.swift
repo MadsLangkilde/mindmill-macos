@@ -32,8 +32,9 @@ public enum SessionVoice {
         sentence. When you get [Answer], tell the user what it found or did in one to three short spoken sentences; \
         when it asks the user something, ask them that. [Done] with nothing else means it finished without saying \
         more: say so briefly. Leave out code, commands, file names and paths. Small talk, and questions about what \
-        was just said, you answer yourself. When the user says stop or cancel, call stop_session. Speak the language \
-        the user speaks.
+        was just said, you answer yourself. Hand over only a complete request: a few stray words, a sentence cut off, \
+        or something that sounds like your own words coming back isn't one; ask what they meant instead. When the \
+        user says stop or cancel, call stop_session. Speak the language the user speaks.
         """
     }
 

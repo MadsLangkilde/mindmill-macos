@@ -129,8 +129,8 @@ extension MindmillEngine {
         }
         let value: String?? = await withCheckedContinuation { done in
             let once = Once()
-            Task { let v = await read.value; if once.claim() { done.resume(returning: .some(v)) } }
-            Task {
+            Task.detached { let v = await read.value; if once.claim() { done.resume(returning: .some(v)) } }
+            Task.detached {
                 try? await Task.sleep(nanoseconds: UInt64(max(0, wait) * 1_000_000_000))
                 if once.claim() { done.resume(returning: .none) }
             }

@@ -51,6 +51,8 @@ struct RealtimeWireTests {
         let s = w.setup(model: "gemini-x", instructions: "Hi", voice: "Puck", tools: tools)[0]
         #expect(s["setup"]?["model"]?.string == "models/gemini-x")
         #expect(s["setup"]?["tools"]?.array?.first?["functionDeclarations"]?.array?.first?["name"]?.string == "factory_stop")
+        let vad = s["setup"]?["realtimeInputConfig"]?["automaticActivityDetection"]
+        #expect(vad?["startOfSpeechSensitivity"]?.string == "START_SENSITIVITY_LOW" && vad?["prefixPaddingMs"]?.int == 300)
         let pcm = Data([9, 9])
         let events = w.parse(["serverContent": ["modelTurn": ["parts": [["inlineData": ["mimeType": "audio/pcm;rate=24000", "data": .string(pcm.base64EncodedString())]]]],
                                                 "turnComplete": true]])

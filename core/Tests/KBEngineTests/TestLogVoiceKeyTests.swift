@@ -44,6 +44,53 @@ import Testing
         await #expect(throws: RemoteError.self) { _ = try await engine.call("test.log", ["delivery": "nope"], from: client()) }
     }
 
+    @Test func anInstallThePhoneRefusedSaysWhyAndStaysInstallable() async throws {
+        let engine = try makeEngine()
+        var d = TestDelivery(scope: "alpha", target: "t1", kind: .apk, title: "App")
+        d.state = .sent
+        engine.tests.center.update(d)
+        let said = "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package dk.example.game signatures do not match newer version; ignoring!"
+        _ = try await engine.call("test.installed", ["delivery": .string(d.id), "ok": false, "message": .string(said)], from: client())
+        let after = try #require(engine.tests.center.deliveries.first { $0.id == d.id })
+        #expect(after.state == .sent)
+        #expect(after.message?.hasPrefix("The phone already has dk.example.game, signed with another key") == true)
+        _ = try await engine.call("test.installed", ["delivery": .string(d.id), "ok": true], from: client())
+        #expect(engine.tests.center.deliveries.first { $0.id == d.id }?.state == .installed)
+    }
+
+    @Test func aBuildGradleHadNothingToRedoForStillDeliversItsAPK() throws {
+        let dir = root.appendingPathComponent("apk-\(UUID().uuidString)")
+        func apk(_ path: String, age: TimeInterval) throws -> URL {
+            let url = dir.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("apk".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: url.path)
+            return url
+        }
+        let debug = try apk("composeApp/build/outputs/apk/debug/composeApp-debug.apk", age: 600)
+        let release = try apk("composeApp/build/outputs/apk/release/composeApp-release.apk", age: 300)
+        let other = try apk("old/build/outputs/apk/debug/old-debug.apk", age: 60)
+        _ = try apk("composeApp/src/test/fixture.apk", age: 10)
+        let started = Date()
+        func built(_ command: String) -> String? { TestRunner.builtAPK(in: dir, since: started, command: command)?.lastPathComponent }
+
+        #expect(built("./gradlew :composeApp:assembleDebug") == debug.lastPathComponent)
+        #expect(built("./gradlew :composeApp:assembleRelease") == release.lastPathComponent)
+        #expect(built("./gradlew :old:assembleDebug") == other.lastPathComponent)
+        #expect(built("./gradlew assembleDebug") == other.lastPathComponent, "without a module, the newest debug APK of any module")
+        #expect(built("./gradlew :missing:assembleDebug") == nil)
+        let fresh = try apk("composeApp/build/outputs/apk/debug/composeApp-debug.apk", age: -1)
+        #expect(built("./gradlew :composeApp:assembleRelease") == fresh.lastPathComponent, "a file the build just wrote wins")
+    }
+
+    @Test func thePhonesInstallErrorsInPlainWords() {
+        #expect(TestDelivery.installProblem(nil) == "Installing on the phone failed.")
+        #expect(TestDelivery.installProblem("INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected") ==
+            "The phone has a newer version of this app than this build. Uninstall it on the phone, then install again: its data on the phone goes with it.")
+        #expect(TestDelivery.installProblem("INSTALL_FAILED_ABORTED: User rejected permissions") == "The install was cancelled on the phone.")
+        #expect(TestDelivery.installProblem("INSTALL_FAILED_INVALID_APK") == "Not installed on the phone: INSTALL_FAILED_INVALID_APK")
+    }
+
     @Test func buildSourcesWithoutCopiesOfferTheComputersOwnVersion() async throws {
         let engine = try makeEngine()
         let sources = try await engine.call("test.sources", ["scope": "alpha"], from: client())

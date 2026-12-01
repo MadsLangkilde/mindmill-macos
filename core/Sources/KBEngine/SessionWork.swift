@@ -71,7 +71,7 @@ extension SessionHub {
     /// The work is over: its PR completed, its item resolved and merged, or the review no longer waits.
     /// Unknown until the tracker has answered, and never while the session runs.
     public func isWorkDone(_ s: WorkSession) -> Bool {
-        guard let about = s.about, !s.chat.isBusy, !s.crewState.needsUser else { return false }
+        guard let about = s.about, !s.chat.isBusy, !s.crewState.needsUser, !s.limitStopped else { return false }
         let quiet = Date().timeIntervalSince(s.updated) > 3600
         if let id = Self.number(about, "wi:"), let work = myWork {
             let item = work.items.first { $0.id == id }
@@ -114,8 +114,12 @@ extension SessionHub {
         }
         let linked = s.role != .member && ["wi:", "mypr:", "pr:"].contains { about.hasPrefix($0) }
         let pr = linkedPR(s).map(Self.prState)
-        // A PR or item that has left the open lists is finished, even before the session counts as done.
-        let gone = known && pr == nil && item == nil && !reviewing
+        // A PR or item that has left the open lists is finished, even before the session counts as done; but not
+        // while the session works on it or asks about it, and a work item only once it has been quiet a while: the
+        // user's list misses items assigned a moment ago (a factory's) for minutes.
+        let quiet = Date().timeIntervalSince(s.updated) > 3600
+        let gone = known && pr == nil && item == nil && !reviewing && !s.chat.isBusy && !s.crewState.needsUser && !s.limitStopped
+            && (!about.hasPrefix("wi:") || quiet)
         var badges = SessionBadges.of(s.crewState, linked: linked, known: known, pr: pr, item: item,
                                       workDone: isWorkDone(s) || gone)
         if reviewing, badges.work == nil { badges.work = .inReview }

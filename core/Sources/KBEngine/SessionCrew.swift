@@ -60,11 +60,13 @@ extension SessionHub {
     public func crewChanged() { crewDirty = true }
 
     public func tick() {
+        engine.usage.tick()
         processOrders()
         engine.factories.tick()
         engine.scans.tick()
         for hook in onTick { hook() }
         noteDoneSessions()
+        refreshLandings()
         let state = crewSnapshot()
         if CrewFiles.needsWrite(state, last: crewLastState, dirty: crewDirty, written: crewWritten) {
             writeCrewState(state)
@@ -182,6 +184,14 @@ extension SessionHub {
         } else {
             send(message, in: s, display: display)
         }
+        crewChanged()
+    }
+
+    /// Like `deliver`, but a session the user stopped (or a factory's pause holds) keeps the message for later
+    /// instead of starting again: it follows once the session works again.
+    public func tell(_ text: String, to s: WorkSession, from label: String) {
+        guard s.held else { return deliver(text, to: s, from: label) }
+        s.inbox.append(("[From \(label)]\n\(text)", "✉ \(label)\n\(text)"))
         crewChanged()
     }
 
@@ -440,7 +450,7 @@ extension SessionHub {
         guard backgroundChecks else { return }
         var asked = defaults.dictionary(forKey: Self.finishedAskedKey) as? [String: Double] ?? [:]
         let due = buildSessions.filter { s in
-            FinishedCheck.shouldAsk(role: s.role, about: s.about, busy: s.chat.isBusy, needsUser: s.crewState.needsUser,
+            !s.held && FinishedCheck.shouldAsk(role: s.role, about: s.about, busy: s.chat.isBusy, needsUser: s.crewState.needsUser,
                                     archived: isArchived(s), hasMessages: !s.chat.items.isEmpty, updated: s.updated,
                                     askedAt: asked[s.id].map(Date.init(timeIntervalSince1970:)))
         }.sorted { $0.updated > $1.updated }.prefix(3)

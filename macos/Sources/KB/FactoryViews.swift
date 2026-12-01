@@ -51,6 +51,12 @@ struct FactoryView: View {
                     selected = nil
                     editing = false
                 }
+                .task(id: f.id) {
+                    while !Task.isCancelled {
+                        await model.engine.factories.refreshLandings(f.id)
+                        try? await Task.sleep(for: .seconds(60))
+                    }
+                }
                 .sheet(item: $questions) { FactoryQuestionsSheet(factoryID: f.id, request: $0) }
             } else {
                 FactoryIntro()
@@ -272,7 +278,7 @@ struct FactoryBoardData {
             let waits = (run?.openQuestions.contains { $0.sessionID == t.sessionID } ?? false) || (s?.crewState.needsUser ?? false)
             let slot = model.occupiesSlot(t, in: f)
             if slot { slotsInUse += 1 }
-            lanes[FactoryLane.of(t, occupiesSlot: slot, waitsOnUser: waits), default: []].append(.task(t))
+            lanes[FactoryLane.of(t, occupiesSlot: slot, waitsOnUser: waits, landing: model.engine.factories.landing(t)), default: []].append(.task(t))
         }
         if let backlog = model.tracker {
             let next = model.nextItems(f, backlog: backlog)
@@ -328,6 +334,7 @@ private struct FactoryHeader: View {
     let board: FactoryBoardData
     @Binding var editing: Bool
     @State private var confirmDelete = false
+    @State private var confirmRequeue = false
     @State private var name = ""
     @FocusState private var naming: Bool
 
@@ -357,15 +364,20 @@ private struct FactoryHeader: View {
                 if !factory.rules.problems.isEmpty {
                     Text(factory.rules.problems.joined(separator: " ")).font(.callout).foregroundStyle(.orange)
                 }
+                let main = model.engine.factories.mainSummary(factory)
+                if !main.isEmpty {
+                    Label(main.text(completesPRs: factory.rules.completePRs, opensPRs: factory.rules.openPRs, mergesToMain: factory.rules.mergeToMain), systemImage: "arrow.triangle.branch")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
             }
             ChipRow(spacing: 8) {
                 if factory.isRunning {
                     if run?.isPaused == true {
                         Button { model.resumeFactory(factory.id) } label: { Label("Resume", systemImage: "play.fill") }
-                            .help("Take new work items again")
+                            .help("Take new work items again. Sessions carry on where they stopped.")
                     } else if run?.status == .running {
                         Button { model.pauseFactory(factory.id) } label: { Label("Pause", systemImage: "pause.fill") }
-                            .help("Take no new work items for now. Sessions working carry on.")
+                            .help("Take no new work items for now, and stop the sessions where they are.")
                     }
                     if run?.status == .running {
                         Button { model.stopFactory(factory.id) } label: { Label("Stop", systemImage: "stop.fill") }
@@ -385,6 +397,8 @@ private struct FactoryHeader: View {
                     Button("Rename") { naming = true }
                     Button("New Factory…") { model.factoryEditor = FactoryEditRequest(factoryID: nil) }
                     Divider()
+                    Button("Move All Back to Up Next…") { confirmRequeue = true }
+                        .disabled(run?.startedItems.isEmpty ?? true)
                     Button("Delete Factory…", role: .destructive) { confirmDelete = true }
                         .disabled(factory.isRunning)
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -402,6 +416,12 @@ private struct FactoryHeader: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Its rules and its history go. Sessions it started stay in Build.")
+        }
+        .alert("Move every work item “\(factory.name)” started back to Up next?", isPresented: $confirmRequeue) {
+            Button("Move Back", role: .destructive) { model.requeueFactoryItems(factory.id, run?.startedItems ?? []) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Their sessions stop and are archived, and each starts again from scratch. Branches and pull requests stay.")
         }
     }
 
@@ -496,6 +516,15 @@ private struct FactoryStats: View {
 
 /// The rules in short, so it's clear what the factory may do.
 private struct FactoryRuleChips: View {
+    static func deliveryChip(_ d: FactoryRules.Delivery) -> String {
+        switch d {
+        case .pullRequest: return "Opens PRs, you merge"
+        case .pullRequestCompleted: return "Opens and completes PRs"
+        case .mergeToMain: return "Merges into main, no PRs"
+        case .branch: return "Pushes branches, no PRs"
+        }
+    }
+
     @Environment(AppModel.self) private var model
     let rules: FactoryRules
 
@@ -510,7 +539,7 @@ private struct FactoryRuleChips: View {
             Chip(text: "Up to \(rules.maxParallel) at a time", color: .teal, systemImage: "square.stack.3d.up")
             Chip(text: strategyText, color: .purple, systemImage: "point.3.connected.trianglepath.dotted")
             Chip(text: questionsText, color: .orange, systemImage: "questionmark.bubble")
-            Chip(text: rules.openPRs ? (rules.completePRs ? "Opens and completes PRs" : "Opens PRs, you merge") : "Pushes branches, no PRs", color: .green, systemImage: "arrow.triangle.pull")
+            Chip(text: Self.deliveryChip(rules.delivery), color: .green, systemImage: "arrow.triangle.pull")
             Chip(text: newWorkText, color: .indigo, systemImage: "plus.square.on.square")
         }
     }
@@ -1024,6 +1053,15 @@ private struct FactoryLaneColumn: View {
 }
 
 enum FactoryLaneStyle {
+    static func landingColor(_ l: WorkLanding) -> Color {
+        switch l.state {
+        case .main: return .green
+        case .pullRequest: return .blue
+        case .closed: return .red
+        default: return .secondary
+        }
+    }
+
     static func icon(_ lane: FactoryLane) -> String {
         switch lane {
         case .upNext: return "tray.full"
@@ -1114,7 +1152,8 @@ private struct FactoryCardView: View {
             }
         }
         ChipRow(spacing: 4) {
-            if let s, t.isActive { SessionBadgePills(session: s, badges: model.badges(s), compact: true) }
+            if let l = model.engine.factories.landing(t) { Chip(text: l.title, color: FactoryLaneStyle.landingColor(l), systemImage: "arrow.triangle.branch") }
+            if let s, t.isActive { SessionBadgePills(session: s, badges: model.badges(s), compact: true, showsLanding: false) }
             if !t.strategy.isEmpty { Chip(text: t.strategy, color: .purple) }
             if let s, case let n = model.members(of: s).count, n > 0 {
                 Chip(text: "+\(n) session\(n == 1 ? "" : "s")", color: .purple, systemImage: "person.2")
@@ -1170,6 +1209,11 @@ private struct FactoryCardActions: View {
         if case .next = card, factory.run != nil {
             Divider()
             Button("Skip This Run") { model.skipFactoryItem(factory.id, card.id) }
+        }
+        if case .task(let t) = card {
+            Divider()
+            Button("Back to Up Next") { model.requeueFactoryItems(factory.id, [t.workItem]) }
+                .help("Stop and archive its session; it starts again from scratch")
         }
     }
 
@@ -1250,7 +1294,7 @@ private struct FactoryItemDetail: View {
                     Text(text).font(.callout).lineLimit(8).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 ChipRow(spacing: 6) {
-                    SessionBadgePills(session: s, badges: model.badges(s))
+                    SessionBadgePills(session: s, badges: model.badges(s), showsLanding: false)
                     ForEach(model.members(of: s)) { m in
                         Chip(text: m.title, color: m.chat.isBusy ? .green : .secondary, systemImage: m.chat.isBusy ? "bolt.fill" : "person")
                     }
@@ -1267,6 +1311,19 @@ private struct FactoryItemDetail: View {
                     Chip(text: "\(pr.approvals) approval\(pr.approvals == 1 ? "" : "s")", color: pr.approvals > 0 ? .green : .secondary)
                     if pr.openThreads > 0 { Chip(text: "\(pr.openThreads) open comment\(pr.openThreads == 1 ? "" : "s")", color: .orange) }
                     ForEach(pr.blockers, id: \.self) { Chip(text: $0, color: .red, systemImage: "exclamationmark.triangle") }
+                }
+            }
+        }
+        if let l = model.engine.factories.landing(t) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Where the work is").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(l.detail).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                ChipRow(spacing: 6) {
+                    Chip(text: l.title, color: FactoryLaneStyle.landingColor(l), systemImage: "arrow.triangle.branch")
+                    if let b = l.branch { Chip(text: b, color: .secondary) }
+                    if let pr = l.pr, let url = URL(string: pr.url), !pr.url.isEmpty {
+                        Button("Open Pull Request #\(String(pr.number))") { NSWorkspace.shared.open(url) }.controlSize(.small)
+                    }
                 }
             }
         }

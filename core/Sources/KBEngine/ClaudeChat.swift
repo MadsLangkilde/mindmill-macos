@@ -6,7 +6,8 @@ import Observation
 @MainActor
 @Observable
 public final class ClaudeChat {
-    public enum Role: String { case user, assistant, error, status, tool }
+    /// `limit`: the turn stopped because a usage limit is reached, once per stop.
+    public enum Role: String { case user, assistant, error, status, tool, limit }
 
     public struct Item: Identifiable, Equatable {
         public let id = UUID()
@@ -46,6 +47,10 @@ public final class ClaudeChat {
     @ObservationIgnored public static var onConnectors: (([String: String]) -> Void)?
     /// A chat whose Claude failed to sign in, with the error. The app asks the user to sign in again.
     @ObservationIgnored public static var onSignInProblem: ((ClaudeChat, String) -> Void)?
+    /// The plan's usage, from every chat's turns.
+    @ObservationIgnored public static var onUsage: ((ClaudeUsage) -> Void)?
+    /// A chat whose turn stopped at a usage limit.
+    @ObservationIgnored public static var onLimit: ((ClaudeChat, ClaudeLimit) -> Void)?
     /// A chat that says the Azure CLI sign-in the Azure DevOps tools use has expired, with what it said.
     @ObservationIgnored public static var onAzureSignInProblem: ((ClaudeChat, String) -> Void)?
     /// Claude said the Azure CLI sign-in has expired; the session offers to sign in from KB until it's done or dismissed.
@@ -69,6 +74,7 @@ public final class ClaudeChat {
     @ObservationIgnored private var session: ClaudeSession?
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var turnHadText = false
+    @ObservationIgnored private var turnLimit: ClaudeLimit?
     @ObservationIgnored private var hiddenTags: Set<String> = []
 
     public var isBusy: Bool { pending > 0 }
@@ -203,7 +209,16 @@ public final class ClaudeChat {
         case .turnStarted(let tag):
             currentTag = tag
             turnHadText = false
+            turnLimit = nil
             activity = nil
+        case .usage(let u):
+            Self.onUsage?(u)
+        case .limited(let l):
+            turnLimit = l
+            Self.onLimit?(self, l)
+        case .assistantText(let t) where ClaudeLimit.isLimitMessage(t):
+            // The turn's error result says the same; the transcript shows it once, as the limit.
+            break
         case .assistantText(let t):
             turnHadText = true
             if !isHiddenTurn {
@@ -234,7 +249,11 @@ public final class ClaudeChat {
                 return
             }
             if !isError, let shown = lastShown, shown.tag == tag { lastShown = nil }
-            if isError {
+            if isError, let l = turnLimit {
+                turnLimit = nil
+                lastError = l.text(brain: Brain.name)
+                if !hidden, items.last(where: { $0.role != .status && $0.role != .tool })?.role != .limit { items.append(Item(role: .limit, text: Self.limitLine(l), tag: tag)) }
+            } else if isError {
                 lastError = text.isEmpty ? "\(Brain.name) reported an error." : text
                 if !hidden {
                     let item = Item(role: .error, text: lastError ?? "", tag: tag)
@@ -263,6 +282,13 @@ public final class ClaudeChat {
     }
 
     @ObservationIgnored private var currentTag: String?
+
+    /// What the transcript says where a limit stopped the turn.
+    public static func limitLine(_ l: ClaudeLimit, now: Date = Date()) -> String {
+        let reached = "Stopped: \(Brain.name)'s \(l.name.dropFirst(4)) is reached."
+        guard let at = l.resetsAt else { return reached + " It tries again by itself at \(ClaudeLimit.when(l.resumeAt, now: now))." }
+        return reached + " It carries on by itself when the limit resets at \(ClaudeLimit.when(at, now: now))."
+    }
 
     private func flagSignIn(_ text: String) {
         guard ClaudeAuth.isSignInProblem(text) else { return }

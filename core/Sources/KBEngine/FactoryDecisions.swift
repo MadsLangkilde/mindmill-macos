@@ -40,6 +40,8 @@ public enum FactoryDecisions {
     public static func outcome(session: SessionView, stage: TrackerBacklog.Stage?) -> String? {
         guard session.exists else { return "Session deleted" }
         if session.archived { return "Session archived" }
+        // Whatever the tracker says, a session still at work isn't done.
+        if session.busy { return nil }
         if session.work == .done || session.work == .resolved || stage == .resolved || stage == .done { return "Resolved" }
         return nil
     }

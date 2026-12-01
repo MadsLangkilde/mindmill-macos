@@ -49,12 +49,16 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var brief: String?
     /// Separate copies of the code the session said it works in (`kb crew folder`), for testing what it built.
     public var folders: [String]?
+    /// A usage limit stopped its work: it carries on by itself once the limit resets.
+    public var limitStopped: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
                 messages: [Message] = [], role: SessionRole = .solo, parentID: String? = nil, strategy: String? = nil,
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
-                archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil) {
+                archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
+                limitStopped: Bool? = nil) {
+        self.limitStopped = limitStopped
         self.brief = brief
         self.folders = folders
         self.archived = archived
@@ -80,6 +84,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
+        case limitStopped
     }
 
     public init(from decoder: Decoder) throws {
@@ -104,6 +109,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         researchOffered = try c.decodeIfPresent(Bool.self, forKey: .researchOffered)
         brief = try c.decodeIfPresent(String.self, forKey: .brief)
         folders = try c.decodeIfPresent([String].self, forKey: .folders)
+        limitStopped = try c.decodeIfPresent(Bool.self, forKey: .limitStopped)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.

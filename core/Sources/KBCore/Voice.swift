@@ -197,7 +197,8 @@ public enum VoicePrompt {
         with session_start and a clear first message, tell the user it's started, and check on it with session_read \
         when asked. Don't do long work yourself: the user is waiting to hear you.
 
-        If you didn't catch what the user said, ask briefly. Keep going until the user says goodbye.
+        If you didn't catch what the user said, or heard only a few stray words, ask briefly instead of acting on it. \
+        Keep going until the user says goodbye.
         """
     }
 }

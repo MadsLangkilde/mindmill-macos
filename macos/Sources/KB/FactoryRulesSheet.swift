@@ -23,7 +23,7 @@ private enum FactoryTopic {
         case .pick: return "Which work items it may take. It only ever takes yours, or unassigned ones that it assigns to you first."
         case .strategy: return "A strategy decides how a session works: alone, or as a lead with builders and reviewers. The default strategy is used for every item, unless an exception fits it."
         case .exceptions: return "Exceptions give some items another strategy than the default, for example bugs or items with a certain tag. The first exception that fits an item decides."
-        case .delivery: return "What happens when the code is done: push the branch, open a pull request, or also complete it once it's approved."
+        case .delivery: return "What happens when the code is done: open a pull request (and complete it once it's approved), merge it straight into main without one, or only push the branch."
         case .newWork: return "While it builds, a session may find work that should be its own item: a bug, a missing piece. It can create those for you, and the factory picks them up."
         case .asks: return "Where a session may stop to ask you. Asking never stops the work: the session carries on with what doesn't depend on the answer, and the question waits in the Factory view."
         case .run: return "How long the factory keeps taking new work. When it stops, sessions finish the step they're on and push their work."
@@ -171,15 +171,6 @@ struct FactoryRulesSheet: View {
 
     // MARK: How it builds
 
-    private enum Delivery: Hashable { case push, open, complete }
-
-    private var delivery: Binding<Delivery> {
-        Binding(get: { !rules.openPRs ? .push : rules.completePRs ? .complete : .open },
-                set: { d in
-                    rules.openPRs = d != .push
-                    rules.completePRs = d == .complete
-                })
-    }
 
     private var buildSection: some View {
         Section {
@@ -199,10 +190,8 @@ struct FactoryRulesSheet: View {
                 }
             }
             .onHover { if $0 { topic = .strategy } }
-            Picker("When the code is done", selection: delivery) {
-                Text("Push the branch, no pull request").tag(Delivery.push)
-                Text("Open a pull request; I merge").tag(Delivery.open)
-                Text("Open a pull request and complete it once approved").tag(Delivery.complete)
+            Picker("When the code is done", selection: $rules.delivery) {
+                ForEach(FactoryRules.Delivery.allCases) { Text($0.title).tag($0) }
             }
             .onHover { if $0 { topic = .delivery } }
         } header: {

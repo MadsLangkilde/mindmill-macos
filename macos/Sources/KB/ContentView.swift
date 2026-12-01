@@ -16,6 +16,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
         if !model.showOnboarding {
             ClaudeSignInBanner()
+            UsageLimitBanner()
             ConnectorBanner()
         }
         Group {
@@ -68,6 +69,7 @@ struct ContentView: View {
             if !model.showOnboarding && !model.index.groups.isEmpty {
                 ToolbarItem(placement: .navigation) { ProjectSwitcher() }
             }
+            if !model.showOnboarding { ToolbarItem(placement: .primaryAction) { UsageButton() } }
             ToolbarItem(placement: .primaryAction) { SyncButton() }
             ToolbarItem(placement: .primaryAction) {
                 SettingsLink { Label("Settings", systemImage: "gearshape") }

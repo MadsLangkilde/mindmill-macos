@@ -297,4 +297,68 @@ struct FactoryTests {
         #expect(text.contains("- Decision “Warn below 20% storage” (`app/decisions/warn`): Agreed"))
         #expect(text.components(separatedBy: "kb factory log").count == 2)
     }
+
+    @Test func aWorkItemPutBackInUpNextLosesItsTasksAndQuestionsAndStartsWithItsNote() throws {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        var run = FactoryRun(started: t0, endsAt: nil)
+        run.tasks = [
+            FactoryTask(workItem: 1, title: "Buttons", scope: "app", sessionID: "s1", started: t0),
+            FactoryTask(workItem: 2, title: "Map", scope: "app", sessionID: "s2", started: t0),
+            FactoryTask(workItem: 1, title: "Buttons", scope: "app", sessionID: "s3", started: t0),
+        ]
+        run.tasks[1].finished = t0
+        run.skipped = [1, 4]
+        run.questions = [
+            FactoryQuestion(sessionID: "s1", workItem: 1, checkpoint: nil, text: "Which art?", options: []),
+            FactoryQuestion(sessionID: "s2", workItem: 2, checkpoint: nil, text: "Which path?", options: []),
+        ]
+        run.pausedSessions = ["s1", "s2"]
+        run.heldSessions = ["s3"]
+        #expect(run.startedItems == [1, 2])
+
+        let removed = run.requeue(1, note: "  Use the PixelLab plugin for the art.  ", keepWork: false, at: t0)
+        #expect(removed.map(\.sessionID) == ["s1", "s3"])
+        #expect(run.tasks.map(\.workItem) == [2])
+        #expect(run.skipped == [4])
+        #expect(run.questions.map(\.workItem) == [2])
+        #expect(run.pausedSessions == ["s2"] && run.heldSessions == [])
+        #expect(run.events.last?.text == "Put #1 back in Up next: Use the PixelLab plugin for the art.")
+        #expect(run.restarts == [FactoryRestart(workItem: 1, note: "Use the PixelLab plugin for the art.")])
+
+        run.requeue(2, note: " ", keepWork: true, at: t0)
+        #expect(run.tasks.isEmpty && run.restarts?.count == 2)
+        #expect(run.takeRestart(2) == FactoryRestart(workItem: 2, note: nil, keepWork: true))
+        #expect(run.takeRestart(2) == nil)
+        #expect(run.takeRestart(1) != nil && run.restarts == nil)
+
+        let fresh = FactoryBrief.restart(FactoryRestart(workItem: 1, note: "Use PixelLab"))
+        #expect(fresh.contains("in their words: “Use PixelLab”."))
+        #expect(fresh.contains("Start over: a new branch from the default branch."))
+        #expect(FactoryBrief.restart(FactoryRestart(workItem: 1, keepWork: true)).contains("Carry on from the earlier attempt"))
+
+        let data = try #require(Factory.encodeList([Factory(name: "Line", run: run)]))
+        #expect(Factory.decodeList(data).first?.run == run)
+        let old = #"[{"id": "f", "name": "Old", "run": {"started": "2026-11-28T10:00:00Z", "status": "running", "tasks": [], "questions": [], "events": [], "skipped": [], "facts": {}, "paused": true}}]"#
+        #expect(Factory.decodeList(Data(old.utf8)).first?.run?.isPaused == true)
+    }
+
+    @Test func theLocalTrackerPutsAStartedItemBackToNew() {
+        var t = LocalTracker()
+        let pbi = t.add(.pbi, title: "Buttons")
+        let task = t.add(.task, title: "Draw", parent: pbi)
+        let notStarted = t.requeue(pbi)
+        #expect(!notStarted)
+        t.start(pbi)
+        t.start(task)
+        #expect(t.item(pbi)?.state == "Committed" && t.item(task)?.state == "In Progress")
+        let back = (t.requeue(pbi), t.requeue(task))
+        #expect(back == (true, true))
+        #expect(t.item(pbi)?.state == "New" && t.item(task)?.state == "To Do")
+        t.setState(pbi, "Done")
+        let fromDone = t.requeue(pbi)
+        #expect(fromDone && t.item(pbi)?.state == "New")
+        t.setState(pbi, "Removed")
+        let removed = t.requeue(pbi)
+        #expect(!removed && t.item(pbi)?.state == "Removed")
+    }
 }

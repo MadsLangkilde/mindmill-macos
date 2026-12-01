@@ -108,9 +108,10 @@ payload. Headers:
 | `inbox.approve` / `inbox.reject` | `ids[]` | `done` |
 | `facts.proposed` | `scope` | `entries[]` |
 | `tracker.items` | `scope`, `mine?` | `me`, `items[]` (as the app's backlog: id, type, title, state, stage, sprint, assignee, tags…) |
-| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?`; see [Plan sessions](#plan-sessions) |
-| `session.get` | `id`, `since?` (items already seen) | `session`, `items[]` (`role`: user/assistant/error/status/tool, `text`, `at?`: ISO 8601 time it was sent or arrived, missing for items from before times were kept), `count`, `denials[]` (what Claude was refused in its last turn, such as `Bash(npm run build)`; empty unless `session.state` is `blocked`) |
-| `session.send` | `id`, `text`, `spoken?` (true: said out loud and the reply will be read aloud) | `sent` |
+| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?, waitsFor?, factory?{id, name, workItem}, limitStopped?` (true: a usage limit stopped it; it carries on by itself), `resumesAt?` (Unix seconds, while the limit holds), `landing?` (Build sessions whose code was looked up: where it is, as on [factory board](#factory-board) cards: `{state, title, detail, main, inMain, branch?, pr?, …}`); see [Plan sessions](#plan-sessions) |
+| `session.get` | `id`, `since?` (items already seen) | `session`, `items[]` (`role`: user/assistant/error/status/tool/limit, `limit` being where a usage limit stopped it, once, with when it carries on; `text`, `at?`: ISO 8601 time it was sent or arrived, missing for items from before times were kept), `count`, `denials[]` (what Claude was refused in its last turn, such as `Bash(npm run build)`; empty unless `session.state` is `blocked`) |
+| `session.send` | `id`, `text`, `spoken?` (true: said out loud and the reply will be read aloud) | `sent`. While a usage limit is reached it fails with `limited`, whose `message` says until when: keep the text in the box and let the user send it later |
+| `usage.get` | | How much of the plan's usage limits is used, as Claude Code reported it with its last turn: `brain`, `limited` (a limit is reached: nothing can be sent until it resets), `limit?{title, text, resetsAt?, resumeAt, since}` (`text` is a sentence to show as is; sessions it stopped carry on at `resumeAt`, Unix seconds), `checked?` (when it was reported), `windows[]{id (five_hour/seven_day/…), title (5-hour, Weekly…), percent?, resetsAt?, status (allowed/allowed_warning/rejected)}`. Show `limit.text` across every screen while `limited`, and lock every message box |
 | `session.new` | `space`, `title?`, `scope?`, `message?`, `spoken?` (as for `session.send`), `assistant?` (Plan only: an assistant session, as `assistant.open` makes) | `id` |
 | `session.stop` | `id` | `stopped`: stops what the session is doing, without asking (Mac 2026-11-24 and later; before that, run the `session.stop` action, which asks first) |
 | `session.archive` | `id`, `archived` (false takes it out of the archive) | `archived` |
@@ -134,6 +135,9 @@ Each item has:
 - `archived`: archived by the user. Archived items don't count anywhere and never "need you"; list them last, folded,
   as "Archived · n". A Plan session that gets a new message comes out of the archive by itself.
 - `needsYou`: it waits for the user (a question, or a tool it was refused). Always show these, however old.
+  `waitsFor` (optional) says why in a line ("Asks: Which database?"); show it under the title.
+- `factory` (optional, Build): `{id, name, workItem}` when a software factory started it (or its lead). Say so on
+  the row, so the user knows where a session that needs them comes from.
 - `link` (optional): `{screen, id}` for a conversation that lives in its own place on the Mac rather than in a
   session: a meeting's chat (`screen: "meeting"`, `id`: the meeting entry), a goal's coach (`screen: "goals"`, `id`:
   the goal id) or the Ask window (`screen: "ask"`, `id`: the scope). Its `id` starts with `link:` and its `role` is
@@ -326,6 +330,7 @@ A factory's whole configuration, for a full editor on the phone. `rules` uses th
 | `customCheckpoints` | object[] | The user's own moments to ask: `{id?, title, instruction, on}` |
 | `askTexts` | {string: string} | Changed wording per ask point: `unsure`, a checkpoint id, or `custom:<id>`; leave a key out for the default text |
 | `openPRs`, `completePRs` | bool | Open pull requests; also complete (merge) them |
+| `mergeToMain` | bool | Without pull requests (`openPRs` false): merge each finished item into the default branch and push it. Offer the four ways as one choice, from `options.delivery[]{id, title, summary, openPRs, completePRs, mergeToMain}`: picking one sets the three keys as it has them |
 | `maxParallel` | int | Work items at once (`options.maxParallel`) |
 | `duration` | string | `untilStopped`, `hours`, `until` (`options.duration`) |
 | `hours` | number | For `duration: hours` |
@@ -353,7 +358,8 @@ A value of the wrong type fails with `bad_params` and a message naming the key (
   "checkpoints": [
     {"id": "planReady", "title": "When the plan is ready, before writing code", "detail": "…", "requires": []},
     {"id": "beforePR", "title": "Before opening a pull request", "detail": "…", "requires": ["openPRs"]},
-    {"id": "beforeComplete", "title": "Before completing (merging) a pull request", "detail": "…", "requires": ["openPRs", "completePRs"]}
+    {"id": "beforeComplete", "title": "Before completing (merging) a pull request", "detail": "…", "requires": ["openPRs", "completePRs"]},
+    {"id": "beforeMerge", "title": "Before merging into the default branch", "detail": "…", "requires": ["mergeToMain"], "unless": ["openPRs"]}
   ],
   "unsureAsk": {"id": "unsure", "title": "When it's unsure about something that matters", "instruction": "…"},
   "sprint": [{"id": "current", "title": "Current sprint"}],
@@ -361,13 +367,49 @@ A value of the wrong type fails with `bad_params` and a message naming the key (
   "newWorkItems": [{"id": "propose", "title": "Propose them for my approval"}],
   "duration": [{"id": "untilStopped", "title": "Until I stop it"}],
   "strategyMatch": [{"id": "tag", "title": "Tagged", "needsValue": true}],
-  "maxParallel": [1, 2, 3, 4, 5, 6, 8, 10]
+  "maxParallel": [1, 2, 3, 4, 5, 6, 8, 10],
+  "delivery": [{"id": "mergeToMain", "title": "Merge into main when done; no pull request", "summary": "…",
+                "openPRs": false, "completePRs": false, "mergeToMain": true}]
 }
 ```
 
-`scopes` lists only scopes with a tracker. A checkpoint whose `requires` keys aren't all true in `rules` doesn't
-apply: grey it out. Start, pause, resume and stop with the `factory.*` actions; `factories.status` lists them, and
+`scopes` lists only scopes with a tracker. A checkpoint whose `requires` keys aren't all true in `rules`, or one of
+whose `unless` keys is true, doesn't apply: grey it out. Start, pause, resume and stop with the `factory.*` actions; `factories.status` lists them, and
 `factory.changed` tells when one changed.
+
+### Factory board
+
+`factory.board` (`factory`, `refresh?`) is the board the Mac shows for one factory, for a phone to show the same:
+five lanes, Up next, Working, Needs you, In review, Done, in that order, each with its cards. It takes a few seconds
+the first time, because it asks git and the pull requests (GitHub with `gh`, Azure DevOps with `kb pr list`) where each item's
+code is. Later calls reuse that for a minute; `refresh: true` asks again now and fetches from the remote. Its
+`data`:
+
+- `factory`: as in `factories.status`. `summary`: what it does now, in a sentence ("Running: 2 of 3 places in use, 1
+  waits for you, 13 in review."). `rules{openPRs, completePRs, mergeToMain, maxParallel, delivers}` (`delivers`: what happens to the
+  code, in a sentence). `checked?`: when git was last asked (seconds since 1970).
+- `main{branch, inMain[], waiting[], branchOnly[], text}`: the factory's work against the default branch, by work
+  item number, and `text`, a few sentences on what testing the default branch gives. Show it above the board:
+  it answers "what's in main?".
+- `lanes[]`: `id (upNext/working/needsYou/review/done), title, caption, count, cards[], empty, more?` (`empty`: what
+  to say when it has no cards; `more`: Up next has that many more than it lists).
+- A card: `workItem, title, scope, kind (task: the factory works or worked on it; next: it would take it), lane, bug,
+  url?` (the work item in the tracker), `strategy?`. A `next` card adds `unassigned, continues` (it is already in
+  progress). A `task` card adds `started, finished?, outcome?, active, busy, now?` (what it does now, or how it
+  ended, in a line), `session?, sessionTitle?, helpers?` (how many more sessions work with it), `questions,
+  answeredForYou`, and:
+  - `waits?`: why it is in Needs you. `kind` is `question` (the factory asks: answer with `factory.answer`
+    `question`), `session` (its session ended with a question: send the answer with `session.send`) or `blocked`
+    (it was refused something it needs: open the session). With `text` and `options[]`.
+  - `landing?`: where its code is. `state` is one of `main` (merged into the default branch), `mergedElsewhere`,
+    `pullRequest`, `closed` (closed without merging), `pushed` (a branch, no pull request), `local` (not pushed),
+    `nothing` or `unknown` (no copy of the repository on the computer). With `title` (a few words for a chip),
+    `detail` (a sentence: where it is and what testing the default branch gives), `main`, `inMain`, `branch?`,
+    `pr?{number, url, state (open/draft/merged/closed), base}`, `after?{number, branch}` (its pull request
+    targets that one's branch, so it reaches main after that one), `unpushed?`, `uncommitted?`.
+
+A finished item whose pull request is still open is in In review, not Done; Done is what is merged or closed.
+Put an item back with `factory.item.requeue`, and skip one in Up next with `factory.item.skip`.
 
 ### Notes, suggestions and sharing
 
@@ -454,11 +496,11 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 
 | Method | Params | Result |
 |---|---|---|
-| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, platform?, url?, size?, message?, session?, hasLog`: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output); `note?` (none of the scope's repositories is on this computer). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
+| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, number?, platform?, url?, size?, message?, session?, hasLog`: `number` counts a target's builds 1, 2, 3…; show it with `created` ("Build 12 · today 14:32") so builds can be told apart: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output); `note?` (none of the scope's repositories is on this computer). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
 | `test.download` | `delivery` | `name, size, sha256, chunks`; then the file arrives as `file` binary frames |
 | `test.log` | `delivery` | `log` (what the build and tests printed, the last 60,000 characters), `firstError?` (the first error line in it). `not_found` when the delivery has no log yet |
 | `test.sources` | `scope?` | `local{branch?}` (this Mac's own copy of the project and the branch it is on), `sessions[]{id, title, branch?}` (Build sessions working in their own copy of one of the scope's repositories). Takes a few seconds: it asks git. Pass a session's `id` as `session` to `test.deliver` to build its version; leave `session` out for the Mac's own |
-| `test.installed` | `delivery`, `ok`, `message?` | `noted` |
+| `test.installed` | `delivery`, `ok`, `message?` (what the package installer said) | `noted`. A failed install leaves the build `sent`, so it can be installed again, with `message` saying why in plain words (another app signed with a different key, a newer version on the phone) |
 | `test.send` | `delivery` | `sent`, `platform?`: the delivery goes again, as the `test.delivery` event, to the phones of its platform (all phones when it has none), with a push to those not connected. For a desktop client, which shows `apk` and `testflight` deliveries but never installs them: its "Send to phone". A review card's build goes with `review.respond` `install` |
 | `preview.get` | `delivery`, `path` | `mime`, `base64`: one file of a preview page; load previews in a web view that fetches every request this way. A backend preview's "try a call" panel asks for `try?method=GET&path=/x&body=…`, which the Mac makes against the local service and answers as text |
 | `review.list` | `scope?` | `cards[]` (as the `review.card` event) |
@@ -466,8 +508,8 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 
 | Event | Data | What to do |
 |---|---|---|
-| `test.delivery` | `id, scope, target, kind (apk/url/preview/testflight), title, url? (kind url: open it), size?, platform? (android/ios)` | `apk`: `test.download`, check the SHA-256, install with the package installer, then `test.installed`. `url`: open in the web view or browser; on an iPhone an `itms-services://` link installs an ad hoc build. `testflight` (iPhones only): the build was uploaded to TestFlight; open the TestFlight app (`url`, else `itms-beta://`). `preview`: open `preview.get` path `index.html` |
-| `review.card` | `id, scope, title, summary, workItem?, session?, factory?, tests{passed, failed, lines[]}, images[]{title, path, before?}, delivery?, actions[]` | Show the card; images load with `preview.get` (`delivery` = the card id) |
+| `test.delivery` | `id, scope, target, kind (apk/url/preview/testflight), title, created, number?, url? (kind url: open it), size?, platform? (android/ios)` | `apk`: `test.download`, check the SHA-256, install with the package installer, then `test.installed`. `url`: open in the web view or browser; on an iPhone an `itms-services://` link installs an ad hoc build. `testflight` (iPhones only): the build was uploaded to TestFlight; open the TestFlight app (`url`, else `itms-beta://`). `preview`: open `preview.get` path `index.html` |
+| `review.card` | `id, scope, title, summary, workItem?, session?, factory?, tests{passed, failed, lines[]}, images[]{title, path, before?}, delivery?, actions[]` | Show the card; images load with `preview.get` (`delivery` = the card id). A card without `session` or `factory` is a build someone asked for: no push or notification comes with it, and the Android app shows it only as that build |
 
 ### Meetings
 
@@ -491,7 +533,7 @@ phone only sends its device token.
 |---|---|---|
 | `push.register` | `token` (APNs device token, hex), `environment` (`sandbox`/`production`), `topic` (the app's bundle id) | `registered`. `token: ""` stops pushes to this phone |
 
-The Mac pushes, to registered phones that aren't connected right now, when a review card is ready, a factory asks a
+The Mac pushes, to registered phones that aren't connected right now, when a session's or factory's review card is ready, a factory asks a
 question, or a session starts to need the user. The payload's `aps.alert` has a title and body to show; `route` and
 `id` say where tapping it leads (`test`, `factories`, `session` with `id`, `entry` with `id`). A Mac without a key
 answers `push.register` with `registered: false` and a `message`; the phone carries on without push.
@@ -504,6 +546,7 @@ answers `push.register` with `registered: false` and a `message`; the phone carr
 | `index.changed` | | Refresh lists on screen |
 | `projects.changed` | | Projects, locations or scopes changed: `hello` again for `scopes[]`, and refresh an open project editor with `projects.config.get` |
 | `factory.changed` | `id, status` | Refresh factory status (`action.run` `factories.status`) |
+| `usage.changed` | as `usage.get` | Usage was reported, or a limit was reached or lifted: update the usage shown, and the limit banner and message boxes |
 | `meeting.changed` | `meeting, state` | If that meeting is open, `meeting.get` |
 | `voice.changed` | as `voice.config` | The voice settings or key changed on the Mac: use these from now on, and show which engine (`providerName`, or on the phone) the next conversation uses |
 | `skills.changed` | | Skills, plugins or tools changed: refresh those lists |
@@ -704,18 +747,20 @@ Mac offers a Plan session that reviews the sprint with Claude's connector instea
 |---|---|---|---|
 | `factories.status` | read |  | Each software factory: running, paused or stopped, what it works on, progress and open questions. |
 | `factory.get` | read | `factory` | A factory's whole configuration and state. |
-| `factory.create` | write | `name`, `scopes?` (list), `assigned_to_me?` (boolean), `unassigned?` (boolean), `pbis?` (boolean), `bugs?` (boolean), `sprint?` (current/currentAndNext/any), `resume_started?` (boolean), `new_work_items?` (never/propose/create), `questions?` (whenUnsure/checkpointsOnly/never), `strategy?`, `checkpoints?` (list), `open_prs?` (boolean), `complete_prs?` (boolean), `max_parallel?` (integer), `hours?` (number), `until?` | Make a new software factory. It doesn't start until asked. |
-| `factory.update` | write | `factory`, `name?`, `scopes?` (list), `assigned_to_me?` (boolean), `unassigned?` (boolean), `pbis?` (boolean), `bugs?` (boolean), `sprint?` (current/currentAndNext/any), `resume_started?` (boolean), `new_work_items?` (never/propose/create), `questions?` (whenUnsure/checkpointsOnly/never), `strategy?`, `checkpoints?` (list), `open_prs?` (boolean), `complete_prs?` (boolean), `max_parallel?` (integer), `hours?` (number), `until?` | Change any of a factory's settings or its name. |
+| `factory.board` | read | `factory`, `refresh?` (boolean) | A factory's board: each work item's lane (Up next, Working, Needs you, In review, Done), why one needs the user, and whether its code is in main yet or waits in a pull request or on a branch. |
+| `factory.create` | write | `name`, `scopes?` (list), `assigned_to_me?` (boolean), `unassigned?` (boolean), `pbis?` (boolean), `bugs?` (boolean), `sprint?` (current/currentAndNext/any), `resume_started?` (boolean), `new_work_items?` (never/propose/create), `questions?` (whenUnsure/checkpointsOnly/never), `strategy?`, `checkpoints?` (list), `open_prs?` (boolean), `complete_prs?` (boolean), `merge_to_main?` (boolean), `max_parallel?` (integer), `hours?` (number), `until?` | Make a new software factory. It doesn't start until asked. |
+| `factory.update` | write | `factory`, `name?`, `scopes?` (list), `assigned_to_me?` (boolean), `unassigned?` (boolean), `pbis?` (boolean), `bugs?` (boolean), `sprint?` (current/currentAndNext/any), `resume_started?` (boolean), `new_work_items?` (never/propose/create), `questions?` (whenUnsure/checkpointsOnly/never), `strategy?`, `checkpoints?` (list), `open_prs?` (boolean), `complete_prs?` (boolean), `merge_to_main?` (boolean), `max_parallel?` (integer), `hours?` (number), `until?` | Change any of a factory's settings or its name. |
 | `factory.duplicate` | write | `factory`, `name?` | Copy a factory with its settings. |
 | `factory.delete` | destructive | `factory` | Delete a factory (stopping it first if it runs). |
 | `factory.start` | write | `factory` | Start (or start again) a software factory. |
-| `factory.pause` | write | `factory` | Pause a factory: it takes no new work items, sessions working carry on. |
-| `factory.resume` | write | `factory` | Resume a paused factory. |
+| `factory.pause` | write | `factory` | Pause a factory: it takes no new work items, and its sessions stop where they are. |
+| `factory.resume` | write | `factory` | Resume a paused factory: its sessions carry on where they stopped. |
 | `factory.stop` | destructive | `factory` | Stop a factory: it starts nothing new and its sessions finish the step they're on. |
 | `factory.settings` | write | `factory`, `max_parallel?` (integer), `questions?` (whenUnsure/checkpointsOnly/never), `hours?` (number) | Change how a factory runs. |
 | `factory.answer` | write | `question`, `answer` | Answer a question a factory asked. |
 | `factory.question.skip` | write | `question` | Let the factory decide a question itself. |
 | `factory.item.skip` | write | `factory`, `work_item` (integer) | Skip a work item for this run of a factory. |
+| `factory.item.requeue` | destructive | `factory`, `work_items?` (list), `all?` (boolean), `note?`, `keep_work?` (boolean) | Put a factory's work items back in Up next to start again (reset or restart them), from Working, Needs you, In review or Done. Their sessions stop and are archived, their open questions go, the tracker shows them as New, and the next session starts with the note. Branches and pull requests stay; the reply names the open ones. |
 
 ### Strategies
 
@@ -799,7 +844,8 @@ Lists of entries use the entry summary of `entries.list` (`id, section, scope, t
 | `sprint.create` | `name, path, start, finish` |
 | `prs.list` | `prs[]`: `id, title, repo, repo_id, scope, url, draft, author, source, target, created, merge_status, auto_complete, reviewers[]{name, vote, required, vote_name}, work_items[], open_threads, threads_total, policies[], blockers[], strategies[], keep_branch` (snake case, as `kb pr list --json`; ready to complete when `blockers` is empty) |
 | `pr.get` | the same for one, plus `description` and `threads[]{id, status (active/pending/fixed/wontFix/closed/byDesign), file, line, published, comments[]{id, author, content, date}}` (`file` empty: a general comment) |
-| `factories.status` | `factories[]`: `id, name, status (never/running/paused/windingDown/stopped), progress?, maxParallel, questionsMode, tasks[]{workItem, title, session, milestone?}, questions[]{id, text, options[], workItem?}` |
+| `factories.status` | `factories[]`: `id, name, status (never/running/paused/windingDown/stopped), progress?, maxParallel, questionsMode, tasks[]{workItem, title, session, milestone?}, questions[]{id, text, options[], workItem?}, lanes{working, needsYou, review, done}` (how many items are in each lane), `mainText?` (what's in the default branch, as `factory.board`'s `main.text`, once the board has been loaded) |
+| `factory.board` | see [Factory board](#factory-board) |
 | `factory.get` | one of those plus `rules{}` (as in the factory editor) and `problems[]` |
 | `factory.create`, `factory.duplicate` | `id` (`factory.create` also `problems[]`: it is made even when it can't start yet) |
 | `strategies.list` | `strategies[]`: `slug, title, summary, origin (builtIn/custom/override), model, sessions, spawns`; `strategy.get` adds `instructions` |

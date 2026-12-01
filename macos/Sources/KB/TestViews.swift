@@ -558,7 +558,7 @@ private struct DeliveryRow: View {
                 Image(systemName: d.state == .failed ? "xmark.circle" : d.state == .building ? "hammer" : "checkmark.circle")
                     .foregroundStyle(d.state == .failed ? Color.orange : Color.secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(d.title) · \(d.created.formatted(date: .omitted, time: .shortened))").font(.callout)
+                    Text("\(d.title) · \(d.label())").font(.callout)
                     if let m = d.message { Text(m).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

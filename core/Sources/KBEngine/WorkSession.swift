@@ -45,6 +45,11 @@ public final class WorkSession: Identifiable {
     @ObservationIgnored public var createdItemsCache: (count: Int, ids: [Int]) = (-1, [])
     /// Archived during its turn: the process stops once the turn ends.
     public var stopAfterTurn = false
+    /// Stopped by the user or a factory's pause: messages from the factory wait in the inbox instead of waking it,
+    /// until the next message sent to it.
+    public var held = false
+    /// A usage limit stopped its work: it carries on by itself once the limit resets.
+    public var limitStopped = false
     /// The reply that ended with a bare question the engine already asked the session to put as options.
     @ObservationIgnored var openQuestionAsked: UUID?
 
@@ -68,6 +73,7 @@ public final class WorkSession: Identifiable {
         researchOffered = record.researchOffered ?? false
         brief = record.brief
         folders = record.folders ?? []
+        limitStopped = record.limitStopped ?? false
         chat.showsTools = true
         chat.items = record.messages.map {
             ClaudeChat.Item(role: ClaudeChat.Role(rawValue: $0.role) ?? .status, text: $0.text, attachments: $0.attachments ?? [], at: $0.at)
@@ -81,7 +87,7 @@ public final class WorkSession: Identifiable {
                       role: role, parentID: parentID, strategy: strategy, model: model, about: about,
                       strategyOffered: strategyOffered, space: space, archived: archived,
                       researchOffered: researchOffered ? true : nil, brief: brief,
-                      folders: folders.isEmpty ? nil : folders)
+                      folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil)
     }
 
     /// The last assistant message, when the conversation is waiting on the user.

@@ -288,6 +288,8 @@ final class FakeConnection: CompanionConnection, @unchecked Sendable {
         #expect(FactoryDecisions.outcome(session: View(exists: true), stage: .done) == "Resolved")
         #expect(FactoryDecisions.outcome(session: View(exists: true, work: .resolved), stage: nil) == "Resolved")
         #expect(FactoryDecisions.outcome(session: View(exists: true, work: .inReview), stage: .inPR) == nil)
+        // The tracker can say done while the session still works (an item the user's list hasn't caught up with).
+        #expect(FactoryDecisions.outcome(session: View(exists: true, busy: true, work: .done), stage: .done) == nil)
     }
 
     @Test func timeAndExclusions() {

@@ -17,6 +17,8 @@ public final class TestCenter {
     public var working: [String: String] = [:]
     public var deliveries: [TestDelivery] = []
     public var cards: [TestReviewCard] = []
+    /// The last build number per `scope/target`.
+    @ObservationIgnored var numbers: [String: Int] = [:]
     /// The scope the Test view shows, and a type to put first when a prompt opened it. Remembered across launches;
     /// Test shows it again only while it is one of the open scope's choices (`TestScopes.pick`).
     public var selectedScope: String? = UserDefaults.standard.string(forKey: TestCenter.selectedScopeKey) {
@@ -82,7 +84,19 @@ public final class TestCenter {
     }
 
     public func update(_ d: TestDelivery) {
-        if let i = deliveries.firstIndex(where: { $0.id == d.id }) { deliveries[i] = d } else { deliveries.insert(d, at: 0) }
+        if let i = deliveries.firstIndex(where: { $0.id == d.id }) {
+            deliveries[i] = d
+            deliveries[i].number = deliveries[i].number ?? d.number
+        } else {
+            var d = d
+            if d.number == nil {
+                let key = "\(d.scope)/\(d.target)"
+                let last = max(numbers[key] ?? 0, deliveries.filter { $0.scope == d.scope && $0.target == d.target }.compactMap(\.number).max() ?? 0)
+                d.number = last + 1
+                numbers[key] = last + 1
+            }
+            deliveries.insert(d, at: 0)
+        }
         if deliveries.count > 40 {
             for old in deliveries.dropFirst(40) { try? FileManager.default.removeItem(at: root.appendingPathComponent(old.id)) }
             deliveries = Array(deliveries.prefix(40))
@@ -107,13 +121,15 @@ public final class TestCenter {
     private struct History: Codable {
         var deliveries: [TestDelivery]
         var cards: [TestReviewCard]
+        /// The last build number per `scope/target`, kept when old builds are dropped.
+        var numbers: [String: Int]?
     }
 
     private func saveHistory() {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let data = try? e.encode(History(deliveries: deliveries, cards: cards)) { try? data.write(to: historyURL, options: .atomic) }
+        if let data = try? e.encode(History(deliveries: deliveries, cards: cards, numbers: numbers)) { try? data.write(to: historyURL, options: .atomic) }
     }
 
     private func loadHistory() {
@@ -122,6 +138,7 @@ public final class TestCenter {
         guard let data = try? Data(contentsOf: historyURL), let h = try? d.decode(History.self, from: data) else { return }
         deliveries = h.deliveries
         cards = h.cards
+        numbers = h.numbers ?? [:]
     }
 
     public func stopServers() {

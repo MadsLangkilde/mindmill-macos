@@ -77,6 +77,16 @@ extension AppModel {
 
     func skipFactoryItem(_ id: String, _ item: Int) { engine.factories.skipItem(id, item) }
 
+    /// Puts work items back in Up next to start again from scratch, and says what that did in the notice bar.
+    func requeueFactoryItems(_ id: String, _ items: [Int]) {
+        guard !items.isEmpty, let name = engine.factories.factory(id)?.name else { return }
+        Task {
+            let r = await engine.factories.requeue(id, items: items, note: nil, keepWork: false)
+            let run = engine.factories.factory(id)?.run
+            engine.report(FactoryRequeueText.reply(r, factory: name, state: run?.status, paused: run?.isPaused == true))
+        }
+    }
+
     func occupiesSlot(_ t: FactoryTask, in f: Factory) -> Bool { engine.factories.occupiesSlot(t, in: f) }
 
     func nextItems(_ f: Factory, backlog: TrackerBacklog) -> [TrackerBacklog.Item] { engine.factories.nextItems(f, backlog: backlog) }

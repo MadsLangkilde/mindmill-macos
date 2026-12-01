@@ -79,10 +79,11 @@ public final class TrackerCache {
         if !force, let at = myWorkFetched, Date().timeIntervalSince(at) < 300 { return }
         myWorkLoading = true
         let cli = engine.cli
-        Task {
+        Task { [weak self] in
+            let result = await Self.run(cli, ["tracker", "mine", "--json"])
+            guard let self else { return }
             do {
-                let out = try await cli.run(["tracker", "mine", "--json"])
-                myWork = try MyWork.decode(out)
+                myWork = try MyWork.decode(try result.get())
                 myWorkError = nil
                 myWorkFetched = Date()
                 engine.sessions.groupSessionsByWork()
@@ -99,10 +100,13 @@ public final class TrackerCache {
         if !force, let at = pullRequestsFetched, Date().timeIntervalSince(at) < 120 { return }
         pullRequestsLoading = true
         let cli = engine.cli
-        Task {
+        // Weak: the engine may be gone (a test's) by the time `kb` answers.
+        Task { [weak self] in
+            let result = await Self.run(cli, ["pr", "list", "--json"])
+            guard let self else { return }
             do {
                 let before = Set(pullRequests?.prs.map(\.id) ?? [])
-                pullRequests = try PullRequestList.decode(try await cli.run(["pr", "list", "--json"]))
+                pullRequests = try PullRequestList.decode(try result.get())
                 onPullRequests?(before)
                 pullRequestsError = nil
                 pullRequestsFetched = Date()
@@ -115,6 +119,10 @@ public final class TrackerCache {
             }
             pullRequestsLoading = false
         }
+    }
+
+    private static func run(_ cli: KBCLI, _ args: [String]) async -> Result<String, Error> {
+        do { return .success(try await cli.run(args)) } catch { return .failure(error) }
     }
 
     /// Everything at once: after starting a factory, or the Sync button.
@@ -199,6 +207,22 @@ public final class TrackerCache {
         case .claude, .none:
             return TrackerStart.sessionNote(kind: kind, ref: ref)
         }
+    }
+
+    /// Moves a work item back to not started, for a restart. Returns the tracker's name when only Claude reaches it,
+    /// so it stays where it is there.
+    public func markWorkNotStarted(_ id: Int, scope: String) async throws -> String? {
+        switch TrackerStart.route(kind: kind(scope)) {
+        case .local:
+            editLocal(scope) { $0.requeue(id) }
+        case .cli:
+            _ = try await engine.cli.run(["tracker", "state", "--state", "New", String(id), "--project", scope])
+        case .claude(let name):
+            return name
+        case .none:
+            break
+        }
+        return nil
     }
 
     /// The PR as the list knows it.

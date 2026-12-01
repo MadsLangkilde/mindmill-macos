@@ -207,6 +207,54 @@ import Testing
         #expect(run.tasks.map(\.workItem) == [7, 9])
     }
 
+    @Test func aPauseOrAStopHoldsWhatTheFactoryTellsASessionAndPuttingAnItemBackStartsItAfresh() async throws {
+        let (engine, id) = try factoryEngine(items: [TrackerBacklog.Item(id: 7, title: "Do it", scope: "alpha", assignee: "Me", mine: true)])
+        tick(engine)
+        var run = try #require(engine.factories.factory(id)?.run)
+        let s = try #require(engine.sessions.session(run.tasks.first?.sessionID))
+
+        #expect(engine.factories.pause(id) == 0)
+        #expect(s.held && engine.factories.factory(id)?.run?.heldSessions == [s.id])
+        try write("projects/alpha/facts/two.md", "---\ntitle: Two\n---\nSecond.\n")
+        engine.reload()
+        tick(engine)
+        #expect(s.inbox.count == 1 && s.inbox.first?.text.contains("“Two”") == true)
+        engine.factories.resume(id)
+        #expect(!s.held && s.inbox.isEmpty && engine.factories.factory(id)?.run?.heldSessions == nil)
+
+        engine.sessions.stop(s)
+        try write("projects/alpha/facts/three.md", "---\ntitle: Three\n---\nThird.\n")
+        engine.reload()
+        tick(engine)
+        #expect(s.held && s.inbox.count == 1)
+
+        let outcome = await engine.actions.run("factory.item.requeue", ["factory": "Line", "all": true, "note": "Use PixelLab"], channel: .ui)
+        guard case .done(let r) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(r.speech == "Put #7 back in Up next in Line; its session is archived, and the factory starts it again by its rules.")
+        #expect(engine.sessions.isArchived(s))
+        #expect(engine.factories.factory(id)?.run?.restarts?.first?.note == "Use PixelLab")
+        tick(engine)
+        run = try #require(engine.factories.factory(id)?.run)
+        #expect(run.tasks.map(\.workItem) == [7] && run.tasks[0].sessionID != s.id)
+        #expect(run.restarts == nil)
+
+        guard case .confirm(let token, _) = await engine.actions.run("factory.item.requeue", ["factory": "Line", "work_items": "#7, 8"], channel: .voice) else {
+            Issue.record("putting items back asks first"); return
+        }
+        guard case .done(let again) = await engine.actions.confirm(token, channel: .voice) else { Issue.record("confirmed"); return }
+        #expect(again.speech.hasPrefix("Put #7 and #8 back in Up next in Line; their sessions are archived"))
+    }
+
+    @Test func theRequeueReplyNamesWhatIsLeftOpen() {
+        var r = FactoryRequeue()
+        r.items = [1, 2, 3]
+        r.openPRs = [1: [12], 2: [], 3: [13, 14]]
+        r.elsewhere = [3: "Jira"]
+        r.busyElsewhere = [2]
+        #expect(FactoryRequeueText.reply(r, factory: "Line", paused: true) == "Put #1, #2 and #3 back in Up next in Line; their sessions are archived, and the factory starts them again once you resume it. Pull requests still open: 12 for #1 and 13 and 14 for #3. Close them if the work starts over. #3 still shows as started in Jira. #2 has another session on it, so the factory leaves it until that session is archived.")
+        #expect(FactoryRequeueText.reply(FactoryRequeue(), factory: "Line", state: .stopped).hasSuffix("archived. Start the factory to pick them up."))
+    }
+
     @Test func aFactoryWhoseTimeIsUpStopsOnceNothingIsBusy() throws {
         let (engine, id) = try factoryEngine(items: [])
         let i = try #require(engine.factories.list.firstIndex { $0.id == id })
@@ -281,5 +329,57 @@ import Testing
         await #expect(throws: RemoteError.self) { _ = try await engine.call("test.send", ["delivery": "nope"], from: c) }
         let cards = try await engine.call("review.list", [:], from: c)
         #expect(cards["cards"]?.array != nil)
+    }
+
+    /// A git command for the test's own repository, off the main actor so other tests' timing isn't held up.
+    func sh(_ command: String, in dir: URL) async {
+        let env = ProcessInfo.processInfo.environment.merging(
+            ["GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"]) { $1 }
+        let r = await TestShell.run(command, cwd: dir, environment: env, timeout: 60)
+        #expect(r.code == 0, "\(command): \(r.output)")
+    }
+
+    @Test func theBoardSaysWhetherAnItemsCodeIsInMainYet() async throws {
+        let git = root.appendingPathComponent("git")
+        try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+        await sh("git init -q --bare -b main origin.git && git clone -q origin.git repo 2>/dev/null; cd repo && git checkout -q -b main && echo a > a && git add a && git commit -qm one && git push -q -u origin main && git remote set-head origin main", in: git)
+        let repo = git.appendingPathComponent("repo")
+        let (engine, id) = try factoryEngine(items: [TrackerBacklog.Item(id: 7, title: "Do it", scope: "alpha", assignee: "Me", mine: true)])
+        try write("kb.json", #"{"version": 1, "projects": [{"id": "alpha", "title": "Alpha", "paths": ["\#(repo.path)"]}]}"#)
+        engine.reload()
+        tick(engine)
+        let s = try #require(engine.sessions.session(engine.factories.factory(id)?.run?.tasks.first?.sessionID))
+        #expect(s.workingDirectory.standardizedFileURL.path == repo.standardizedFileURL.path)
+
+        await sh("git worktree add -q -b feature/7-do-it ../repo-wt-7 && cd ../repo-wt-7 && echo b > b && git add b && git commit -qm two", in: repo)
+        s.folders = [git.appendingPathComponent("repo-wt-7").path]
+        await engine.factories.refreshLandings(id, force: true)
+        let t = try #require(engine.factories.factory(id)?.run?.tasks.first)
+        var l = try #require(engine.factories.landing(t))
+        #expect(l.state == .local && l.branch == "feature/7-do-it" && l.unpushed == 1 && l.main == "main")
+
+        await sh("git push -q -u origin feature/7-do-it", in: git.appendingPathComponent("repo-wt-7"))
+        await engine.factories.refreshLandings(id, force: true)
+        l = try #require(engine.factories.landing(t))
+        #expect(l.state == .pushed && l.unpushed == 0)
+
+        await sh("git merge -q --no-ff feature/7-do-it -m merge && git push -q origin main", in: repo)
+        await engine.factories.refreshLandings(id, force: true)
+        #expect(engine.factories.landing(t)?.state == .main)
+
+        let outcome = await engine.actions.run("factory.board", ["factory": "Line"], channel: .ui)
+        guard case .done(let r) = outcome else { Issue.record("\(outcome)"); return }
+        let lanes: [JSONValue] = r.data["lanes"]?.array ?? []
+        let ids: [String] = lanes.map { $0["id"]?.string ?? "" }
+        #expect(ids == ["upNext", "working", "needsYou", "review", "done"])
+        let cards: [JSONValue] = lanes.flatMap { $0["cards"]?.array ?? [] }
+        let landing = cards.first { $0["workItem"]?.int == 7 }?["landing"]
+        #expect(landing?["state"]?.string == "main")
+        #expect(landing?["branch"]?.string == "feature/7-do-it")
+        let inMain: [Int] = r.data["main"]?["inMain"]?.array?.compactMap(\.int) ?? []
+        #expect(inMain == [7])
+        #expect(r.speech.contains("In main: #7."))
+        #expect(engine.factoryStatus().first?["mainText"]?.string == "In main: #7.")
+        #expect(engine.sessionJSON(s)["factory"]?["name"]?.string == "Line")
     }
 }

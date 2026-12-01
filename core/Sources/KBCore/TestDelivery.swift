@@ -19,6 +19,8 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
     public var url: String?
     public var message: String?
     public var session: String?
+    /// 1, 2, 3, … per target, so builds can be told apart; nil for those from before numbers.
+    public var number: Int?
 
     public init(id: String = UUID().uuidString.prefix(10).lowercased(), scope: String, target: String, kind: DeliveryKind, title: String,
                 created: Date = Date(), state: State = .building) {
@@ -56,7 +58,8 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
     public var event: JSONValue? {
         guard let phoneKind else { return nil }
         var d: [String: JSONValue] = ["id": .string(id), "scope": .string(scope), "target": .string(target),
-                                      "kind": .string(phoneKind), "title": .string(title)]
+                                      "kind": .string(phoneKind), "title": .string(title), "created": .number(created.timeIntervalSince1970)]
+        if let number { d["number"] = .number(Double(number)) }
         if let platform { d["platform"] = .string(platform) }
         if let url { d["url"] = .string(url) }
         if let size { d["size"] = .number(Double(size)) }
@@ -71,7 +74,37 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let size { d["size"] = .number(Double(size)) }
         if let message { d["message"] = .string(message) }
         if let session { d["session"] = .string(session) }
+        if let number { d["number"] = .number(Double(number)) }
         return .object(d)
+    }
+
+    /// "Build 12 · 1 Dec 14:32": which build it is, to tell builds of the same app apart.
+    public func label(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_GB")
+        f.dateFormat = calendar.isDate(created, inSameDayAs: now) ? "'today' HH:mm" : calendar.isDate(created, equalTo: now, toGranularity: .year) ? "d MMM HH:mm" : "d MMM yyyy HH:mm"
+        return (number.map { "Build \($0) · " } ?? "") + f.string(from: created)
+    }
+}
+
+extension TestDelivery {
+    /// Why the phone didn't install a build, in plain words, from what Android said.
+    public static func installProblem(_ said: String?) -> String {
+        guard let said = said?.trimmingCharacters(in: .whitespacesAndNewlines), !said.isEmpty else { return "Installing on the phone failed." }
+        let app = said.firstMatch(of: #/[Ee]xisting package ([\w.]+)/#).map { String($0.1) } ?? "this app"
+        let upper = said.uppercased()
+        if upper.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || said.localizedCaseInsensitiveContains("signatures do not match") {
+            return "The phone already has \(app), signed with another key (from the Play Store or another computer, say), and Android "
+                + "only updates an app signed with the same key. Uninstall it on the phone, then install again: its data on the phone goes with it."
+        }
+        if upper.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
+            return "The phone has a newer version of \(app) than this build. Uninstall it on the phone, then install again: its data on the phone goes with it."
+        }
+        if upper.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") { return "The phone doesn't have room for it. Free some space, then install again." }
+        if upper.contains("INSTALL_FAILED_ABORTED") || said.localizedCaseInsensitiveContains("user rejected") { return "The install was cancelled on the phone." }
+        return "Not installed on the phone: \(said)"
     }
 }
 

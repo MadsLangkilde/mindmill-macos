@@ -132,11 +132,14 @@ public final class ClaudeSession: @unchecked Sendable {
                 continuation.yield(.commands(list))
             case .denied(let list):
                 continuation.yield(.denied(list))
+            case .usage(let u):
+                continuation.yield(.usage(u))
             case .result(let text, let isError):
                 let tag = lock.withLock { () -> String? in
                     defer { inFlight = nil }
                     return inFlight?.tag
                 }
+                if isError, let limit = ClaudeLimit.from(message: text) { continuation.yield(.limited(limit)) }
                 continuation.yield(.turnResult(text: text, isError: isError, tag: tag))
                 pump()
             }

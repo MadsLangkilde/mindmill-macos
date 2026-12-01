@@ -49,7 +49,7 @@ public enum FactoryConfig {
         let keys = ["scopes": "scopes", "assigned_to_me": "assignedToMe", "unassigned": "unassigned", "pbis": "pbis",
                     "bugs": "bugs", "sprint": "sprint", "resume_started": "resumeStarted", "new_work_items": "newWorkItems",
                     "questions": "questions", "strategy": "defaultStrategy", "checkpoints": "checkpoints",
-                    "open_prs": "openPRs", "complete_prs": "completePRs", "max_parallel": "maxParallel"]
+                    "open_prs": "openPRs", "complete_prs": "completePRs", "merge_to_main": "mergeToMain", "max_parallel": "maxParallel"]
         var out: [String: JSONValue] = [:]
         for (from, to) in keys {
             guard var v = p[from], v != .null else { continue }
@@ -88,9 +88,12 @@ public enum FactoryConfig {
             let requires: JSONValue = switch cp {
             case .beforePR: ["openPRs"]
             case .beforeComplete: ["openPRs", "completePRs"]
+            case .beforeMerge: ["mergeToMain"]
             default: []
             }
-            return ["id": .string(cp.rawValue), "title": .string(cp.title), "detail": .string(cp.detail), "requires": requires]
+            var o: [String: JSONValue] = ["id": .string(cp.rawValue), "title": .string(cp.title), "detail": .string(cp.detail), "requires": requires]
+            if cp == .beforeMerge { o["unless"] = ["openPRs"] }
+            return .object(o)
         }
         return [
             "scopes": .array(scopes.map(\.json)),
@@ -107,6 +110,12 @@ public enum FactoryConfig {
                 ["id": .string($0.rawValue), "title": .string($0.title), "needsValue": .bool($0.needsValue)]
             }),
             "maxParallel": .array(FactoryRules.parallelChoices.map { .number(Double($0)) }),
+            "delivery": .array(FactoryRules.Delivery.allCases.map { d in
+                var r = FactoryRules()
+                r.delivery = d
+                return ["id": .string(d.rawValue), "title": .string(d.title), "summary": .string(d.summary),
+                        "openPRs": .bool(r.openPRs), "completePRs": .bool(r.completePRs), "mergeToMain": .bool(r.mergeToMain)]
+            }),
         ]
     }
 

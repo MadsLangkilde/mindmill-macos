@@ -2,6 +2,20 @@ import Foundation
 import KBCore
 import Observation
 
+/// What putting work items back in Up next did, for the reply.
+public struct FactoryRequeue: Equatable, Sendable {
+    public var items: [Int] = []
+    /// Items whose tracker only Claude reaches (by name): they still show as started there.
+    public var elsewhere: [Int: String] = [:]
+    /// Items another session (not the factory's) still works on: the factory leaves them until it's archived.
+    public var busyElsewhere: [Int] = []
+    /// Pull requests still open for each item.
+    public var openPRs: [Int: [Int]] = [:]
+    public var problems: [String] = []
+
+    public init() {}
+}
+
 /// The software factories: their rules, the runs, and the loop that picks work items from the tracker and starts
 /// Build sessions on them, follows them, passes their questions to the user and tells them what changed.
 /// `FactoryDecisions` holds the loop's decisions; this carries them out on the engine's sessions and tracker.
@@ -13,6 +27,9 @@ public final class FactoryLoop {
     public var list: [Factory] = []
     /// Side conversations on factory questions, by question id: copies of the asking session, never saved.
     public var asides: [UUID: ClaudeChat] = [:]
+    /// Where each task's code is, by session id (`refreshLandings`).
+    public var landings: [String: WorkLanding] = [:]
+    @ObservationIgnored var landingsChecked: [String: Date] = [:]
 
     /// A factory session reached a checkpoint where testing makes sense (`kb factory ask --checkpoint`, "done:").
     @ObservationIgnored public var onCheckpoint: ((_ sessionID: String, _ checkpoint: String?) -> Void)?
@@ -89,7 +106,7 @@ public final class FactoryLoop {
                 if f.isRunning, before != rules, var run = f.run {
                     for t in run.activeTasks {
                         if let s = sessions.session(t.sessionID) {
-                            sessions.deliver(FactoryBrief.rulesChanged(rules, scope: t.scope, item: t.workItem), to: s, from: "the factory")
+                            tell(FactoryBrief.rulesChanged(rules, scope: t.scope, item: t.workItem), s, run)
                         }
                     }
                     run.log("Rules changed; the sessions at work were told.", kind: .run)
@@ -187,16 +204,35 @@ public final class FactoryLoop {
         return s + ". Up to \(rules.maxParallel) task\(rules.maxParallel == 1 ? "" : "s") at a time."
     }
 
-    /// Starts nothing new; the sessions working finish the step they're on and push.
+    /// Starts nothing new; the sessions working finish the step they're on and push. Sessions a pause stopped
+    /// mid-step are woken to do the same.
     public func stop(_ id: String, reason: String = "You stopped it.") {
         guard let f = factory(id), let run = f.run, run.status == .running else { return }
+        let paused = Set(run.pausedSessions ?? [])
         for t in run.activeTasks {
-            if let s = sessions.session(t.sessionID), occupiesSlot(t, in: f) { sessions.deliver(FactoryBrief.windDown, to: s, from: "the factory") }
+            guard let s = sessions.session(t.sessionID) else { continue }
+            if paused.contains(s.id) {
+                sessions.deliver(FactoryBrief.windDown, to: s, from: "the factory")
+            } else if occupiesSlot(t, in: f) {
+                sessions.tell(FactoryBrief.windDown, to: s, from: "the factory")
+            }
+        }
+        for sid in Set(run.heldSessions ?? []).union(paused) {
+            if let s = sessions.session(sid), s.held { sessions.release(s) }
         }
         change(id) { f in
             f.run?.status = .windingDown
+            f.run?.paused = nil
+            f.run?.pausedSessions = nil
+            f.run?.heldSessions = nil
             f.run?.log("Stopping: \(reason) Sessions working finish the step they're on.", kind: .run)
         }
+    }
+
+    /// A message from the factory to a task's session: sessions held by the user or a pause keep it for later.
+    private func tell(_ text: String, _ s: WorkSession, _ run: FactoryRun) {
+        if run.isPaused { s.held = true }
+        sessions.tell(text, to: s, from: "the factory")
     }
 
     /// Puts sessions this factory started back on its board when its run no longer lists them.
@@ -217,22 +253,89 @@ public final class FactoryLoop {
         }
     }
 
-    /// Takes no new work items until resumed; the sessions working carry on.
-    public func pause(_ id: String) {
-        guard let run = factory(id)?.run, run.status == .running, run.paused != true else { return }
+    /// Takes no new work items until resumed, and stops its sessions (and the helpers under them) where they are.
+    /// Returns how many were in the middle of a step.
+    @discardableResult
+    public func pause(_ id: String) -> Int {
+        guard let f = factory(id), let run = f.run, run.status == .running, run.paused != true else { return 0 }
+        let note = "Paused with the factory “\(f.name)”. It carries on where it stopped when the factory resumes."
+        var working: [String] = []
+        var idle: [String] = []
+        for s in taskSessions(run) where !s.held {
+            if sessions.hold(s, note: note) { working.append(s.id) } else { idle.append(s.id) }
+        }
         change(id) { f in
             f.run?.paused = true
-            f.run?.log("Paused: it takes no new work items. Sessions working carry on.", kind: .run)
+            f.run?.pausedSessions = working.isEmpty ? nil : working
+            f.run?.heldSessions = idle.isEmpty ? nil : idle
+            f.run?.log("Paused: it takes no new work items" + (working.isEmpty ? "." : ", and \(ActionText.count(working.count, "session")) stopped where \(working.count == 1 ? "it was" : "they were")."), kind: .run)
         }
+        return working.count
     }
 
+    /// Takes new work again; sessions the pause stopped mid-step carry on, and the rest get what waited for them.
     public func resume(_ id: String) {
-        guard factory(id)?.run?.isPaused == true else { return }
+        guard let run = factory(id)?.run, run.isPaused else { return }
+        let working = Set(run.pausedSessions ?? [])
+        let idle = Set(run.heldSessions ?? [])
+        for s in taskSessions(run) {
+            // Held, or not running at all after the app restarted; one the user already set going is left alone.
+            if working.contains(s.id), s.held || !s.chat.isRunning {
+                sessions.deliver(FactoryBrief.resumed, to: s, from: "the factory")
+            } else if idle.contains(s.id) {
+                sessions.release(s)
+            }
+        }
         change(id) { f in
             f.run?.paused = nil
-            f.run?.log("Resumed.", kind: .run)
+            f.run?.pausedSessions = nil
+            f.run?.heldSessions = nil
+            f.run?.log("Resumed" + (working.isEmpty ? "." : "; \(ActionText.count(working.count, "session")) carry on where \(working.count == 1 ? "it" : "they") stopped."), kind: .run)
         }
         lastTick = .distantPast
+    }
+
+    /// The sessions of a run's active tasks and the helpers under them, not archived.
+    private func taskSessions(_ run: FactoryRun) -> [WorkSession] {
+        run.activeTasks.compactMap { sessions.session($0.sessionID) }
+            .flatMap { [$0] + sessions.members(of: $0) }
+            .filter { !sessions.isArchived($0) }
+    }
+
+    /// Puts work items back in Up next to start again: their sessions stop and are archived (branches, worktrees
+    /// and pull requests stay as they are), their questions go, the tracker shows them as not started, and the
+    /// next session for each starts with the note.
+    public func requeue(_ id: String, items: [Int], note: String?, keepWork: Bool) async -> FactoryRequeue {
+        var out = FactoryRequeue()
+        guard factory(id)?.run != nil else { return out }
+        var removed: [FactoryTask] = []
+        change(id) { f in
+            for item in items { removed += f.run?.requeue(item, note: note, keepWork: keepWork) ?? [] }
+        }
+        out.items = items
+        for t in removed {
+            guard let s = sessions.session(t.sessionID) else { continue }
+            for m in [s] + sessions.members(of: s) where m.chat.isBusy || m.chat.isRunning { sessions.stop(m) }
+            sessions.setArchived(s, true)
+        }
+        for item in items {
+            let scope = removed.first { $0.workItem == item }?.scope ?? tracker.backlog?.items.first { $0.id == item }?.scope
+            guard let scope else { continue }
+            do {
+                if let name = try await tracker.markWorkNotStarted(item, scope: scope) { out.elsewhere[item] = name }
+            } catch {
+                out.problems.append("#\(item) couldn't be moved back to New: \(error.localizedDescription)")
+            }
+            if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                let local = tracker.kind(scope) == "local"
+                _ = try? await engine.cli.run(TrackerNote.args(String(item), "Restart: \(note)", scopeArgs: ["--project", scope], local: local))
+            }
+            if sessions.sessions(forKey: "wi:\(item)").contains(where: { !sessions.isArchived($0) }) { out.busyElsewhere.append(item) }
+            out.openPRs[item] = tracker.pullRequests?.prs.filter { $0.workItems.contains(item) }.map(\.id) ?? []
+        }
+        tracker.refreshBacklog(force: true)
+        lastTick = .distantPast
+        return out
     }
 
     public func skipItem(_ id: String, _ item: Int) {
@@ -269,7 +372,8 @@ public final class FactoryLoop {
         }
         noticeFactChanges(f, &run)
         if run != before { change(id) { $0.run = run } }
-        if run.takesNewWork { pickNext(id) }
+        // At a usage limit a new session would stop at once; the work waits for the reset.
+        if run.takesNewWork, !engine.usage.isLimited { pickNext(id) }
     }
 
     /// Whether the task still takes one of the factory's places: it does until its pull request is open and the
@@ -282,7 +386,9 @@ public final class FactoryLoop {
 
     /// What the factory loop needs to know about a session.
     private func view(_ s: WorkSession) -> FactoryDecisions.SessionView {
-        FactoryDecisions.SessionView(exists: true, busy: s.chat.isBusy, archived: sessions.isArchived(s), work: sessions.badges(s).work)
+        // A session a usage limit stopped is still at work: it carries on once the limit resets.
+        FactoryDecisions.SessionView(exists: true, busy: s.chat.isBusy || s.limitStopped, archived: sessions.isArchived(s),
+                                     work: sessions.badges(s).work)
     }
 
     private func followTasks(_ f: Factory, _ run: inout FactoryRun) {
@@ -342,6 +448,7 @@ public final class FactoryLoop {
         let fast = f.rules.questions == .never && sessions.repoHasSkill("implement-fast", project: item.scope)
         let skill = fast ? "implement-fast" : sessions.repoHasSkill("implement", project: item.scope) ? "implement" : nil
         var brief = FactoryBrief.task(item, rules: f.rules, factory: f.name, overviewScope: overviewScopeID, skill: skill)
+        if let restart = f.run?.restarts?.first(where: { $0.workItem == item.id }) { brief = FactoryBrief.restart(restart) + "\n\n" + brief }
         if let strategy { brief += "\n\n" + ImplementWay.strategyNote(strategy, skill: skill, fast: f.rules.questions == .never) }
         brief += engine.testingNote(item.scope)
         if let note = tracker.markWorkStarted(item.id, scope: item.scope, ref: "work item #\(item.id)") { brief = note + "\n\n" + brief }
@@ -350,6 +457,7 @@ public final class FactoryLoop {
                                     model: strategy.flatMap { $0.leadModel.isEmpty ? nil : $0.leadModel },
                                     strategy: strategy, about: item.sessionKey, show: false, space: .build)
         change(id) { f in
+            _ = f.run?.takeRestart(item.id)
             f.run?.tasks.append(FactoryTask(workItem: item.id, title: item.title, scope: item.scope, sessionID: s.id,
                                             strategy: strategy?.title ?? ""))
             f.run?.log("Started #\(item.id) \(item.title)" + (strategy.map { " with \($0.title)" } ?? ""), kind: .started, workItem: item.id)
@@ -386,7 +494,7 @@ public final class FactoryLoop {
             let kind = id.section == .decisions ? "decision" : "fact"
             var told = 0
             for t in run.activeTasks where everywhere || t.scope == id.project {
-                guard sessions.session(t.sessionID) != nil else { continue }
+                guard let s = sessions.session(t.sessionID), !sessions.isArchived(s) else { continue }
                 bySession[t.sessionID, default: []].append(.init(kind: kind, title: e.title, id: raw, summary: e.summary))
                 told += 1
             }
@@ -395,7 +503,7 @@ public final class FactoryLoop {
         for t in run.activeTasks {
             guard let changes = bySession.removeValue(forKey: t.sessionID), let s = sessions.session(t.sessionID),
                   let text = FactoryBrief.factsChanged(changes) else { continue }
-            sessions.deliver(text, to: s, from: "the factory")
+            tell(text, s, run)
         }
         let known = changed.compactMap { EntryID($0).flatMap { index.entry($0) } }.map(Self.known)
         checkCoverage(known: known, open: run.openQuestions)
@@ -617,5 +725,26 @@ public final class FactoryLoop {
 
     public func endAside(_ qid: UUID) {
         asides.removeValue(forKey: qid)?.stop()
+    }
+}
+
+/// The reply to `factory.item.requeue`, in sentences to say.
+public enum FactoryRequeueText {
+    public static func reply(_ r: FactoryRequeue, factory: String, state: FactoryRun.Status? = .running, paused: Bool = false) -> String {
+        let one = r.items.count == 1
+        let it = one ? "it" : "them"
+        var s = "Put \(ActionText.list(r.items.map { "#\($0)" })) back in Up next in \(factory); \(one ? "its session is" : "their sessions are") archived"
+        if paused { s += ", and the factory starts \(it) again once you resume it." }
+        else if state == .running { s += ", and the factory starts \(it) again by its rules." }
+        else { s += ". Start the factory to pick \(it) up." }
+        let open = r.items.compactMap { i in r.openPRs[i].flatMap { $0.isEmpty ? nil : "\(ActionText.list($0.map(String.init))) for #\(i)" } }
+        if !open.isEmpty { s += " Pull requests still open: \(ActionText.list(open)). Close them if the work starts over." }
+        let elsewhere = r.items.compactMap { i in r.elsewhere[i].map { "#\(i) still shows as started in \($0)" } }
+        if !elsewhere.isEmpty { s += " " + ActionText.list(elsewhere) + "." }
+        if !r.busyElsewhere.isEmpty {
+            s += " \(ActionText.list(r.busyElsewhere.map { "#\($0)" })) \(r.busyElsewhere.count == 1 ? "has" : "have") another session on it, so the factory leaves \(r.busyElsewhere.count == 1 ? "it" : "them") until that session is archived."
+        }
+        if !r.problems.isEmpty { s += " " + r.problems.joined(separator: " ") }
+        return s
     }
 }

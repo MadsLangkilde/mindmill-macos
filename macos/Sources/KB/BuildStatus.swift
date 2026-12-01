@@ -131,12 +131,21 @@ struct SessionBadgePills: View {
     let session: WorkSession
     let badges: SessionBadges
     var compact = false
+    /// Where its code is (in main, in a pull request, on a branch); the factory's board shows that itself.
+    var showsLanding = true
 
     var body: some View {
-        if let activity = badges.activity { StatusPill(status: activity, compact: compact) }
+        if session.limitStopped, let limit = model.engine.usage.limit {
+            Chip(text: "Limit · carries on \(ClaudeLimit.when(limit.resetsAt ?? limit.resumeAt))", color: .orange, systemImage: "hourglass")
+                .help(limit.text(brain: Brain.name))
+        } else if let activity = badges.activity { StatusPill(status: activity, compact: compact) }
         if let work = badges.work {
             StatusPill(status: work, compact: compact)
                 .help(workHelp(work))
+        }
+        if showsLanding, session.space == .build, let l = model.engine.sessions.landing(session) {
+            Chip(text: l.title, color: FactoryLaneStyle.landingColor(l), systemImage: "arrow.triangle.branch")
+                .help(l.detail)
         }
         if let problem = model.prProblem(session) { ProblemPill(problem: problem, compact: compact) }
     }

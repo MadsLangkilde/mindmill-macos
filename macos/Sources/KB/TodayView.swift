@@ -588,7 +588,7 @@ extension ClaudeChat.Item {
     var timeEntry: TranscriptTimes.Entry {
         let side: TranscriptTimes.Side = switch role {
         case .user: .user
-        case .assistant, .error: .reply
+        case .assistant, .error, .limit: .reply
         case .status, .tool: .other
         }
         return .init(at: at, side: side)
@@ -625,6 +625,8 @@ struct ChatBubble: View {
                 .foregroundStyle(.red)
                 .font(.callout)
                 .textSelection(.enabled)
+        case .limit:
+            LimitLine(text: item.text)
         case .status:
             Text(item.text).font(.caption).foregroundStyle(.secondary)
         case .tool:

@@ -22,6 +22,8 @@ extension MindmillEngine {
         scans.directory = folder.appendingPathComponent("scans")
         sprints.watchURL = folder.appendingPathComponent("sprints.json")
         backlog.verdictsURL = folder.appendingPathComponent("duplicate-checks.json")
+        usage.storeURL = folder.appendingPathComponent("usage.json")
+        landings.storeURL = folder.appendingPathComponent("branch-tips.json")
     }
 
     // MARK: One-off prompts
@@ -138,7 +140,30 @@ extension MindmillEngine {
         }
         if let origin = PlanSessions.origin(about: s.about) { o["origin"] = .string(origin) }
         if s.role == .member, let lead = s.parentID { o["lead"] = .string(lead) }
+        if s.space == .build, let (f, t) = factories.task(forSession: s.id) {
+            o["factory"] = ["id": .string(f.id), "name": .string(f.name), "workItem": .number(Double(t.workItem))]
+        }
+        if !archived, let why = waitsFor(s) { o["waitsFor"] = .string(why) }
+        if s.space == .build, let l = sessions.landing(s) { o["landing"] = LandingTracker.json(l) }
+        if s.limitStopped {
+            o["limitStopped"] = true
+            if let l = usage.limit { o["resumesAt"] = .number(l.resumeAt.timeIntervalSince1970) }
+        }
         return .object(o)
+    }
+
+    /// Why a session needs the user, in a line: a tool it was refused, or the question it ended with.
+    func waitsFor(_ s: WorkSession) -> String? {
+        switch s.crewState {
+        case .blocked:
+            let tools = s.chat.denials.prefix(2).joined(separator: ", ")
+            return "Needs your OK for something it was refused" + (tools.isEmpty ? "" : " (\(tools))")
+        case .waiting:
+            let q = s.lastReply
+            return q.isEmpty ? "Asks you something" : "Asks: \(q)"
+        default:
+            return nil
+        }
     }
 
     /// `sessions.list`: Plan sessions with the host's linked conversations, and Build sessions, newest first.
@@ -212,9 +237,12 @@ extension MindmillEngine {
                     "suggestions": .array(suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON))]
         }
 
+        m.register("usage.get") { [unowned self] _, _ in usage.json() }
+
         m.register("session.send") { [unowned self] _, p in
             sessions.loadIfNeeded()
             guard let s = sessions.session(p["id"]?.string), let text = p["text"]?.string, !text.isEmpty else { throw RemoteError.badParams("id and text") }
+            if let limit = usage.limit { throw RemoteError(code: "limited", message: limit.text(brain: Brain.name)) }
             if p["spoken"]?.bool == true {
                 sessions.send(SpokenReply.message(text), in: s, display: text)
             } else {
@@ -457,7 +485,16 @@ extension MindmillEngine {
                 return "\(f.name) \(state)" + (working > 0 ? ", working on \(ActionText.count(working, "item"))" : "")
                     + (run.openQuestions.isEmpty ? "" : ", with \(ActionText.count(run.openQuestions.count, "question"))")
             }
-            return ActionResult(ActionText.list(lines) + ".", data: ["factories": .array(list.map(RemotePayloads.factory))])
+            return ActionResult(ActionText.list(lines) + ".", data: ["factories": .array(list.map(factories.statusJSON))])
+        }
+        a.register("factory.board") { [unowned self] p in
+            let f = try factories.param(p)
+            await factories.refreshLandings(f.id, force: p["refresh"]?.bool == true)
+            let board = factories.boardJSON(f)
+            let main = factories.mainSummary(f)
+            var text = board["summary"]?.string ?? ""
+            if !main.isEmpty { text += " " + main.text(completesPRs: f.rules.completePRs, opensPRs: f.rules.openPRs, mergesToMain: f.rules.mergeToMain) }
+            return ActionResult(text, data: board)
         }
         a.register("factory.start") { [unowned self] p in
             let f = try factories.param(p)
@@ -468,14 +505,36 @@ extension MindmillEngine {
         a.register("factory.pause") { [unowned self] p in
             let f = try factories.param(p)
             guard f.run?.status == .running else { throw ActionError("\(f.name) isn't running.") }
-            factories.pause(f.id)
-            return ActionResult("Paused \(f.name). Sessions working carry on.")
+            guard f.run?.isPaused != true else { return ActionResult("\(f.name) is already paused.") }
+            let stopped = factories.pause(f.id)
+            return ActionResult("Paused \(f.name)" + (stopped == 0 ? "; no session was working." : ", and stopped \(ActionText.count(stopped, "session")) where \(stopped == 1 ? "it was" : "they were"). Resuming carries on from there."))
         }
         a.register("factory.resume") { [unowned self] p in
             let f = try factories.param(p)
             guard f.run?.isPaused == true else { throw ActionError("\(f.name) isn't paused.") }
             factories.resume(f.id)
-            return ActionResult("Resumed \(f.name).")
+            return ActionResult("Resumed \(f.name); its sessions carry on where they stopped.")
+        }
+        a.register("factory.item.requeue") { [unowned self] p in
+            let f = try factories.param(p)
+            guard let run = f.run else { throw ActionError("\(f.name) hasn't started any work items.") }
+            let raw: [String] = switch p["work_items"] {
+            case .array(let a)?: a.compactMap { $0.string ?? $0.int.map(String.init) }
+            case .string(let s)?: s.split { ", ".contains($0) }.map(String.init)
+            default: []
+            }
+            let named = raw.compactMap { Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "# "))) }
+            let items = p["all"]?.bool == true ? run.startedItems : named
+            guard !items.isEmpty else {
+                throw ActionError(run.startedItems.isEmpty ? "\(f.name) hasn't started any work items." : "Which work items? Or all of them?")
+            }
+            let r = await factories.requeue(f.id, items: items, note: p["note"]?.string, keepWork: p["keep_work"]?.bool ?? false)
+            let now = factories.factory(f.id)?.run
+            return ActionResult(FactoryRequeueText.reply(r, factory: f.name, state: now?.status, paused: now?.isPaused == true), data: [
+                "items": .array(r.items.map { .number(Double($0)) }),
+                "openPullRequests": .object(Dictionary(uniqueKeysWithValues: r.openPRs.filter { !$0.value.isEmpty }
+                    .map { (String($0.key), JSONValue.array($0.value.map { .number(Double($0)) })) })),
+            ])
         }
         a.register("factory.stop") { [unowned self] p in
             let f = try factories.param(p)

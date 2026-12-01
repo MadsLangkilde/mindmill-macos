@@ -79,6 +79,13 @@ public struct ClaudeLaunch: Equatable, Sendable {
 
 /// The mode prompts from the bridge doc.
 public enum ClaudeModes {
+    /// Sent to a session a usage limit stopped, once it has reset.
+    public static func limitReset(lastMessage: String?) -> String {
+        var s = "A usage limit stopped you in the middle of your work, and it has reset now. Check where you were (the files you were changing, `git status`, the last command you ran), then carry on where you left off."
+        if let lastMessage { s += " My last message never got an answer: “\(lastMessage)”. If you hadn't started on it, do that now." }
+        return s
+    }
+
     public static func prepare(_ id: String) -> String {
         "You are preparing the meeting `\(id)` with the user, using the mindmill:prep skill. The meeting file exists. Files (paths relative to the meeting file) and web pages the user added are under `## Materials`: use them when you prepare. Look back at the previous meeting in the series and what happened since, shape the prep to the kind of meeting (a retrospective gets topics, a design meeting gets questions), and keep `## Prep` and `## Suggested questions` in that file up to date using the Edit tool; set `status: prepared` once Prep is written. Write the questions or topics you propose under `## Suggested questions` (between `## Prep` and `## Questions`, same `### group` and `- [ ]` format): the user picks the ones for the meeting into `## Questions`. Add straight to `## Questions` only a question the user asks you to add, and never edit the `ready` field. Never remove or reword lines the user wrote. Reply in chat in at most 5 lines; the file is the deliverable. When you need the user to choose, end with a fenced `choices` block, one option per line; AskUserQuestion is not available.\n" + capture()
     }

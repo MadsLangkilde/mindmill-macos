@@ -40,6 +40,7 @@ public enum ActionCatalog {
                     + FactoryCheckpoint.allCases.filter { $0 != .newWorkItems }.map(\.rawValue).joined(separator: ", ")),
         ActionParam("open_prs", .boolean, "Open pull requests"),
         ActionParam("complete_prs", .boolean, "Also complete (merge) them"),
+        ActionParam("merge_to_main", .boolean, "Without pull requests (open_prs false): merge each finished item into the default branch"),
         ActionParam("max_parallel", .integer, "How many work items at once (1–10)"),
         ActionParam("hours", .number, "Run for this many hours from when it starts; 0 runs until stopped"),
         ActionParam("until", "Run until this time (ISO 8601, e.g. 2026-11-23T18:00:00+01:00)"),
@@ -384,6 +385,8 @@ public enum ActionCatalog {
         ActionArea("Factories", [
             ActionSpec("factories.status", "Each software factory: running, paused or stopped, what it works on, progress and open questions."),
             ActionSpec("factory.get", "A factory's whole configuration and state.", params: [factory]),
+            ActionSpec("factory.board", "A factory's board: each work item's lane (Up next, Working, Needs you, In review, Done), why one needs the user, and whether its code is in main yet or waits in a pull request or on a branch.",
+                       params: [factory, ActionParam("refresh", .boolean, "Ask git and the pull requests again now")]),
             ActionSpec("factory.create", "Make a new software factory. It doesn't start until asked.", risk: .write,
                        params: [ActionParam("name", "Its name", required: true)] + factoryFields),
             ActionSpec("factory.update", "Change any of a factory's settings or its name.", risk: .write,
@@ -393,8 +396,8 @@ public enum ActionCatalog {
             ActionSpec("factory.delete", "Delete a factory (stopping it first if it runs).", risk: .destructive, params: [factory],
                        confirm: "Delete the factory {factory}?"),
             ActionSpec("factory.start", "Start (or start again) a software factory.", risk: .write, params: [factory]),
-            ActionSpec("factory.pause", "Pause a factory: it takes no new work items, sessions working carry on.", risk: .write, params: [factory]),
-            ActionSpec("factory.resume", "Resume a paused factory.", risk: .write, params: [factory]),
+            ActionSpec("factory.pause", "Pause a factory: it takes no new work items, and its sessions stop where they are.", risk: .write, params: [factory]),
+            ActionSpec("factory.resume", "Resume a paused factory: its sessions carry on where they stopped.", risk: .write, params: [factory]),
             ActionSpec("factory.stop", "Stop a factory: it starts nothing new and its sessions finish the step they're on.", risk: .destructive,
                        params: [factory], confirm: "Stop the factory {factory}?"),
             ActionSpec("factory.settings", "Change how a factory runs.", risk: .write, params: [
@@ -411,6 +414,14 @@ public enum ActionCatalog {
             ActionSpec("factory.item.skip", "Skip a work item for this run of a factory.", risk: .write, params: [
                 factory, ActionParam("work_item", .integer, "The work item number", required: true),
             ]),
+            ActionSpec("factory.item.requeue", "Put a factory's work items back in Up next to start again (reset or restart them), from Working, Needs you, In review or Done. Their sessions stop and are archived, their open questions go, the tracker shows them as New, and the next session starts with the note. Branches and pull requests stay; the reply names the open ones.",
+                       risk: .destructive, params: [
+                           factory,
+                           ActionParam("work_items", .strings, "The work item numbers; leave out with all"),
+                           ActionParam("all", .boolean, "Every work item this run has started"),
+                           ActionParam("note", "What to do differently this time; also added to each work item"),
+                           ActionParam("keep_work", .boolean, "Build on the earlier attempt's branch instead of starting over"),
+                       ], confirm: "Put these work items back in Up next and archive their sessions?"),
         ]),
         ActionArea("Strategies", [
             ActionSpec("strategies.list", "The strategies a Build session or factory can follow."),
@@ -514,7 +525,7 @@ public enum ActionCatalog {
         "followups.list", "followup.create", "followup.update", "reminders.list", "reminder.create", "today.plan",
         "meetings.list", "calendar.upcoming", "meeting.mac.start", "meeting.mac.note", "meeting.mac.stop", "meeting.mac.status",
         "backlog.list", "workitem.get", "workitem.create", "workitem.update", "prs.list", "pr.approve",
-        "factories.status", "factory.start", "factory.pause", "factory.resume", "factory.stop", "factory.answer",
-        "sessions.list", "session.read", "session.start", "session.send", "test.status",
+        "factories.status", "factory.board", "factory.start", "factory.pause", "factory.resume", "factory.stop", "factory.answer",
+        "factory.item.requeue", "sessions.list", "session.read", "session.start", "session.send", "test.status",
     ]
 }

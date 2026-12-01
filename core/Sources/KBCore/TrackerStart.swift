@@ -47,3 +47,16 @@ extension LocalTracker {
         return true
     }
 }
+
+extension LocalTracker {
+    /// Puts an item back to not started; false when it already is, or was removed.
+    @discardableResult
+    public mutating func requeue(_ id: Int, now: String = LocalTracker.now()) -> Bool {
+        guard let item = item(id) else { return false }
+        let first = item.kind == .task ? "To Do" : "New"
+        let notStarted: Set<String> = item.kind == .task ? ["To Do"] : ["New", "Approved"]
+        guard !notStarted.contains(item.state), item.state != "Removed" else { return false }
+        setState(id, first, now: now)
+        return true
+    }
+}

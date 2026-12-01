@@ -371,7 +371,9 @@ item goes through under them, with where it asks you; pointing at a section expl
   `kb tracker assign`, or only unassigned), PBIs and/or bugs, which sprint, whether it continues your items
   already in progress, and how many at a time. It never takes someone else's item or one a session works on.
 - **How it builds:** the default strategy (**New Strategy…** makes one and uses it), and what happens when
-  the code is done: push the branch, open a pull request, or open and complete it once approved.
+  the code is done: open a pull request (you merge it, or it completes it once approved), **merge into main when
+  done** without a pull request (the session merges its branch into the default branch, pushes it and deletes
+  the branch; **Before merging into main** asks first), or only push the branch.
 - **Exceptions to the default strategy:** "When the item is a bug / has the tag … / its title contains …,
   use …"; the first that fits decides.
 - **New work items:** off, or **Create new work items** (assigned to you, then picked up), optionally
@@ -381,7 +383,8 @@ item goes through under them, with where it asks you; pointing at a section expl
   merging, plus your own. **Edit Texts…** changes what the sessions are told for each and manages your own.
 - **How long it runs:** until you stop it, for some hours, or until a time. Stop starts nothing new; the
   sessions finish the step they're on and push. **Start** after a stop carries on the same run: the board, open
-  questions and activity log stay, and the end time counts from then. A new factory starts empty.
+  questions and activity log stay, and the end time counts from then. A new factory starts empty. **Pause**
+  takes nothing new and stops its sessions where they are; **Resume** has them carry on from there.
 
 Factories are listed under **Software Factories** in Build's sidebar (rename one by clicking its name). Each
 item gets its own session with a brief built from the rules. The factory's view is a dashboard the factory
@@ -393,7 +396,22 @@ Questions (`kb factory ask`) don't block: the session carries on with what it ca
 lane, or the question button on a card, shows them with the work item they're about (its description and
 criteria from `kb tracker item --json`, and **Open PBI/Bug**), its options, a free answer, or **Let It
 Decide**; a **Catch-up** (what the session did and decided, from a throwaway copy of it) and follow-up questions come first. When something you answer, or a new fact or decision, already settles another open question (in any factory), it is answered for you: the session is told, and it shows under **Answered for you** to dismiss or add to. When a fact or decision changes while it runs, or you change the rules, the sessions at work are
-told. `kb factory status` shows the same from the command line.
+told; one you stopped, or one a pause holds, hears it once it works again. **Back to Up Next** on a card (or
+**Move All Back to Up Next…** in the factory's menu, or "put them back in Up next" by voice) starts an item
+again from scratch: its session stops and is archived, its questions go, the tracker shows it as New, and the
+next session reads what to do differently. Its branch and pull request stay. `kb factory status` shows the same
+from the command line.
+
+Each card says **where its code is**, from git in the repository and the pull requests (GitHub through `gh`,
+Azure DevOps through `kb pr list`): **In main**, **PR #12 open** (and which pull request it builds on, when it
+targets another branch), **Branch only**, **Not pushed**, **Not committed** or **No commits yet**. The header says
+what testing the default branch gives you ("Nothing this factory made is in main yet. 13 pull requests wait to be
+merged…"). An item whose session finished but whose pull request is still open stays in In review; Done is what
+is merged or closed. The phone shows the same board (`factory.board`), with the lanes side by side or as one list.
+Every Build session row and header shows the same chip for its own code, so you can tell from the session list
+what is in main. Mindmill remembers each branch's last commit, so work stays **In main** after its branch is
+merged and deleted. A work item that's missing from your list in the tracker (one a factory assigned to you a moment ago)
+never makes a running or waiting session count as done.
 
 **Drafts.** An entry you add by hand starts as a draft with a **Save** button under the editor. Switching
 away keeps it under **Drafts** at the top of its section until you save or discard it; Claude doesn't see
@@ -425,6 +443,14 @@ window and a **Sign In Again…** button on the failed message open **Sign in to
 `claude auth login`, which opens the browser like `/login` does; when Claude Code is already signed in it
 offers **Restart Sessions** instead. Either way, the sessions that failed restart on the new login and send
 the failed message again.
+
+**Usage limits.** The toolbar shows how much of Claude's usage limits is used (the fullest window, in percent);
+click it for each window (5-hour, weekly) and when it resets, as Claude Code reported it with its last turn.
+When a limit is reached, a bar across the window says which one and when it resets, every message box is locked
+until then, and a session the limit stopped shows it once in its conversation and as **Limit · carries on
+19:30** on its row. When the limit resets, those sessions carry on by themselves (with your last message if it
+never got an answer), and factories start new work again. A message a factory or another session sends meanwhile
+waits and goes out then. The phone shows the same (`usage.get`).
 
 ## References
 
@@ -470,7 +496,8 @@ in a session's prompt dictates into it instead.
 
 **The phone apps** (Mindmill for Android and iOS, separate projects) connect to this Mac over the local network or Tailscale once paired in Settings →
 Remote. It has the backlog, facts, follow-ups, meetings (with the phone listening to the room and sharing its
-screen), sessions, factories, voice, and test builds and review cards from Build. The protocol is in
+screen), sessions, factories, voice, and test builds and review cards from Build. Each build of an app is
+numbered, with when it was made ("Build 12 · today 14:32"), so builds can be told apart. The protocol is in
 [docs/remote-api.md](docs/remote-api.md).
 
 A sleeping Mac can't answer, and macOS sleeps when the lid closes. **Settings → Remote → Stay reachable with the lid

@@ -159,7 +159,7 @@ public final class MindmillEngine {
     /// The factories as `factories.status` lists them.
     @ObservationIgnored public lazy var factoryStatus: () -> [JSONValue] = { [unowned self] in
         factories.loadIfNeeded()
-        return factories.list.map(RemotePayloads.factory)
+        return factories.list.map(factories.statusJSON)
     }
     /// Something to tell the user (`report`): the host's notice bar or error alert.
     @ObservationIgnored public var onReport: ((String, Bool) -> Void)?
@@ -196,6 +196,10 @@ public final class MindmillEngine {
     @ObservationIgnored public private(set) lazy var routines = RoutineCenter(engine: self)
     /// Backlog proposals and their duplicate checks.
     @ObservationIgnored public private(set) lazy var backlog = BacklogCenter(engine: self, verdictsURL: dataFile("duplicate-checks.json"))
+    /// Where each Build session's code is: in main, in a pull request, only on a branch.
+    @ObservationIgnored public private(set) lazy var landings = LandingTracker(engine: self, storeURL: dataFile("branch-tips.json"))
+    /// The plan's usage limits, and the limit while one is reached.
+    @ObservationIgnored public private(set) lazy var usage = UsageCenter(engine: self, storeURL: dataFile("usage.json"))
     /// Where Build mode keeps its files when not in the data folder (`isolate(in:)`).
     @ObservationIgnored var dataFolder: URL?
 
@@ -238,6 +242,8 @@ public final class MindmillEngine {
         registerBacklogActions()
         registerPlanActions()
         onTrackerChanged = { [weak self] in self?.tracker.refreshBacklog(force: true) }
+        ClaudeChat.onUsage = { [weak self] u in self?.usage.record(u) }
+        ClaudeChat.onLimit = { [weak self] _, l in self?.usage.reached(l) }
         onReload.append { [weak self] _ in self?.tracker.kindCache = [:] }
         observeRemote()
     }

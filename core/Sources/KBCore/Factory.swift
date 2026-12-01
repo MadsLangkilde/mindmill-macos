@@ -3,7 +3,7 @@ import Foundation
 /// A point in the work where a factory session stops to ask the user, while it carries on with what doesn't depend
 /// on the answer.
 public enum FactoryCheckpoint: String, Codable, CaseIterable, Sendable, Identifiable {
-    case beforeStart, planReady, missingKnowledge, designChoice, newWorkItems, testsFailing, beforePR, beforeComplete
+    case beforeStart, planReady, missingKnowledge, designChoice, newWorkItems, testsFailing, beforePR, beforeComplete, beforeMerge
 
     public var id: String { rawValue }
 
@@ -17,6 +17,7 @@ public enum FactoryCheckpoint: String, Codable, CaseIterable, Sendable, Identifi
         case .testsFailing: return "When tests keep failing"
         case .beforePR: return "Before opening a pull request"
         case .beforeComplete: return "Before completing (merging) a pull request"
+        case .beforeMerge: return "Before merging into the default branch"
         }
     }
 
@@ -31,6 +32,7 @@ public enum FactoryCheckpoint: String, Codable, CaseIterable, Sendable, Identifi
         case .testsFailing: return "After a few honest attempts, it tells you what it tried."
         case .beforePR: return "You see the title and a summary of the changes first."
         case .beforeComplete: return "It waits for your yes before merging."
+        case .beforeMerge: return "You see a summary of the changes and the test results, and it merges on your yes."
         }
     }
 
@@ -45,6 +47,7 @@ public enum FactoryCheckpoint: String, Codable, CaseIterable, Sendable, Identifi
         case .testsFailing: return "Tests keep failing"
         case .beforePR: return "Before the pull request"
         case .beforeComplete: return "Before merging"
+        case .beforeMerge: return "Before merging into main"
         }
     }
 
@@ -59,6 +62,7 @@ public enum FactoryCheckpoint: String, Codable, CaseIterable, Sendable, Identifi
         case .testsFailing: return "When tests keep failing after a few honest attempts: ask, with what you tried."
         case .beforePR: return "Before opening the pull request: ask, with its title and a summary of the changes."
         case .beforeComplete: return "Before completing (merging) a pull request: ask."
+        case .beforeMerge: return "Before merging into the default branch: ask, with a summary of the changes and the test results."
         }
     }
 }
@@ -247,6 +251,8 @@ public struct FactoryRules: Codable, Equatable, Sendable {
     public var askTexts: [String: String] = [:]
     public var openPRs = true
     public var completePRs = false
+    /// Without pull requests: merge the finished branch into the default branch and push it.
+    public var mergeToMain = false
     public var maxParallel = 3
     public var duration: Duration = .untilStopped
     public var hours: Double = 4
@@ -281,6 +287,7 @@ public struct FactoryRules: Codable, Equatable, Sendable {
         askTexts = try c.decodeIfPresent([String: String].self, forKey: .askTexts) ?? d.askTexts
         openPRs = try c.decodeIfPresent(Bool.self, forKey: .openPRs) ?? d.openPRs
         completePRs = try c.decodeIfPresent(Bool.self, forKey: .completePRs) ?? d.completePRs
+        mergeToMain = try c.decodeIfPresent(Bool.self, forKey: .mergeToMain) ?? d.mergeToMain
         maxParallel = try c.decodeIfPresent(Int.self, forKey: .maxParallel) ?? d.maxParallel
         duration = (try? c.decodeIfPresent(Duration.self, forKey: .duration)) ?? d.duration
         hours = try c.decodeIfPresent(Double.self, forKey: .hours) ?? d.hours
@@ -305,6 +312,7 @@ public struct FactoryRules: Codable, Equatable, Sendable {
         try c.encode(askTexts, forKey: .askTexts)
         try c.encode(openPRs, forKey: .openPRs)
         try c.encode(completePRs, forKey: .completePRs)
+        try c.encode(mergeToMain, forKey: .mergeToMain)
         try c.encode(maxParallel, forKey: .maxParallel)
         try c.encode(duration, forKey: .duration)
         try c.encode(hours, forKey: .hours)
@@ -314,7 +322,7 @@ public struct FactoryRules: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case scopes, assignedToMe, unassigned, pbis, bugs, sprint, resumeStarted, newWorkItems, questions
         case defaultStrategy, strategyRules, checkpoints, customCheckpoints, askTexts, openPRs, completePRs, maxParallel
-        case duration, hours, until
+        case duration, hours, until, mergeToMain
     }
 
     /// The checkpoints that apply, in the order the work meets them.
@@ -327,6 +335,7 @@ public struct FactoryRules: Codable, Equatable, Sendable {
             case .newWorkItems: return false
             case .beforePR: return openPRs
             case .beforeComplete: return openPRs && completePRs
+            case .beforeMerge: return !openPRs && mergeToMain
             default: return true
             }
         }
@@ -491,9 +500,7 @@ extension FactoryRules {
         case .create: "Creates the item assigned to you right away; the factory picks it up."
         }
 
-        let deliver = !openPRs ? "Pushes the branch and reports it ready; no pull request."
-            : completePRs ? "Opens a pull request and completes it once it's approved."
-            : "Opens a pull request; you review and merge it."
+        let deliver = deliverSummary
 
         var stop = switch duration {
         case .untilStopped: "Keeps going until you stop it."
@@ -512,6 +519,49 @@ extension FactoryRules {
             FactoryOutlineStep(id: .deliver, title: "Delivers", detail: deliver, asks: at(.deliver)),
             FactoryOutlineStep(id: .stop, title: "Stops", detail: stop, asks: []),
         ]
+    }
+}
+
+extension FactoryRules {
+    /// What happens to the code once it's built.
+    public var deliverSummary: String { delivery.summary }
+
+    /// How the finished code reaches the default branch; the editor's one choice over `openPRs`, `completePRs` and
+    /// `mergeToMain`.
+    public enum Delivery: String, CaseIterable, Sendable, Identifiable {
+        case pullRequest, pullRequestCompleted, mergeToMain, branch
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .pullRequest: return "Open a pull request; you merge it"
+            case .pullRequestCompleted: return "Open a pull request and merge it once it's approved"
+            case .mergeToMain: return "Merge into main when done; no pull request"
+            case .branch: return "Push the branch only; no pull request"
+            }
+        }
+
+        public var summary: String {
+            switch self {
+            case .pullRequest: return "Opens a pull request; you review and merge it."
+            case .pullRequestCompleted: return "Opens a pull request and completes it once it's approved."
+            case .mergeToMain: return "Merges each finished item into the default branch and pushes it; no pull requests."
+            case .branch: return "Pushes the branch and reports it ready; no pull request."
+            }
+        }
+    }
+
+    public var delivery: Delivery {
+        get {
+            if openPRs { return completePRs ? .pullRequestCompleted : .pullRequest }
+            return mergeToMain ? .mergeToMain : .branch
+        }
+        set {
+            openPRs = newValue == .pullRequest || newValue == .pullRequestCompleted
+            completePRs = newValue == .pullRequestCompleted
+            mergeToMain = newValue == .mergeToMain
+        }
     }
 }
 
@@ -538,6 +588,21 @@ public struct FactoryTask: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// A work item the user put back in Up next.
+public struct FactoryRestart: Codable, Equatable, Sendable {
+    public var workItem: Int
+    /// What to do differently this time, in the user's words.
+    public var note: String?
+    /// Carry on from the earlier attempt's branch instead of starting over.
+    public var keepWork: Bool
+
+    public init(workItem: Int, note: String? = nil, keepWork: Bool = false) {
+        self.workItem = workItem
+        self.note = note
+        self.keepWork = keepWork
+    }
+}
+
 /// Where a work item stands on the factory's board.
 public enum FactoryLane: String, CaseIterable, Sendable, Identifiable {
     case upNext, working, needsYou, review, done
@@ -558,16 +623,19 @@ public enum FactoryLane: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .upNext: return "What it takes next, best first"
         case .working: return "Sessions building right now"
-        case .needsYou: return "Waiting for your answer; the rest goes on"
-        case .review: return "Pull request open; its place is free again"
-        case .done: return "Finished in this run"
+        case .needsYou: return "Waiting for your answer or OK; the rest goes on"
+        case .review: return "Pull request open, waiting to be merged: not in main yet"
+        case .done: return "Finished: merged, or closed"
         }
     }
 
-    public static func of(_ task: FactoryTask, occupiesSlot: Bool, waitsOnUser: Bool) -> FactoryLane {
-        if !task.isActive { return .done }
+    /// `landing`: where its code is, when known. Work still in an open pull request is in review even when its
+    /// session finished; work already in the default branch is done.
+    public static func of(_ task: FactoryTask, occupiesSlot: Bool, waitsOnUser: Bool, landing: WorkLanding? = nil) -> FactoryLane {
+        if !task.isActive { return landing?.waitsToMerge == true ? .review : .done }
         if waitsOnUser { return .needsYou }
-        return occupiesSlot ? .working : .review
+        if occupiesSlot { return .working }
+        return landing?.inMain == true ? .done : .review
     }
 }
 
@@ -653,8 +721,14 @@ public struct FactoryRun: Codable, Equatable, Sendable {
     public var skipped: [Int] = []
     /// Fact id → a hash of its text, to notice facts that change while it runs.
     public var facts: [String: String] = [:]
-    /// Paused: it takes no new work items, while the sessions working carry on.
+    /// Paused: it takes no new work items, and its sessions are stopped where they were until it resumes.
     public var paused: Bool?
+    /// Sessions the pause stopped in the middle of a step: resuming tells them to carry on.
+    public var pausedSessions: [String]?
+    /// Idle sessions the pause holds: what the factory tells them waits until it resumes.
+    public var heldSessions: [String]?
+    /// Work items the user put back in Up next, with what to do differently when one starts again.
+    public var restarts: [FactoryRestart]?
 
     public init(started: Date = Date(), endsAt: Date?, status: Status = .running) {
         self.started = started
@@ -690,6 +764,39 @@ public struct FactoryRun: Codable, Equatable, Sendable {
     }
 
     public func task(session id: String) -> FactoryTask? { tasks.last { $0.sessionID == id } }
+
+    /// Every work item this run has started, working or finished, in the order it started them.
+    public var startedItems: [Int] {
+        var seen = Set<Int>()
+        return tasks.map(\.workItem).filter { seen.insert($0).inserted }
+    }
+
+    /// Puts a work item back in Up next: its tasks, skip and open questions go, so it is picked again by the rules,
+    /// and the next session starts with the restart note. Returns the tasks taken off the board.
+    @discardableResult
+    public mutating func requeue(_ item: Int, note: String?, keepWork: Bool, at now: Date = Date()) -> [FactoryTask] {
+        let removed = tasks.filter { $0.workItem == item }
+        tasks.removeAll { $0.workItem == item }
+        skipped.removeAll { $0 == item }
+        let sessions = Set(removed.map(\.sessionID))
+        questions.removeAll { $0.isOpen && ($0.workItem == item || sessions.contains($0.sessionID)) }
+        pausedSessions = pausedSessions?.filter { !sessions.contains($0) }
+        heldSessions = heldSessions?.filter { !sessions.contains($0) }
+        let clean = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var list = (restarts ?? []).filter { $0.workItem != item }
+        list.append(FactoryRestart(workItem: item, note: clean.isEmpty ? nil : clean, keepWork: keepWork))
+        restarts = list
+        log("Put #\(item) back in Up next" + (clean.isEmpty ? "." : ": \(clean)"), workItem: item, at: now)
+        return removed
+    }
+
+    /// The restart a work item waits with, taken when its new session starts.
+    public mutating func takeRestart(_ item: Int) -> FactoryRestart? {
+        guard let r = restarts?.first(where: { $0.workItem == item }) else { return nil }
+        restarts = restarts?.filter { $0.workItem != item }
+        if restarts?.isEmpty == true { restarts = nil }
+        return r
+    }
 
     /// How far a run with an end time has come, 0 to 1; nil when it runs until stopped.
     public func progress(at now: Date = Date()) -> Double? {
@@ -863,6 +970,9 @@ public enum FactoryBrief {
         if rules.openPRs {
             pr = "Commit on a new branch from the default branch (in a worktree), push, and open a pull request linked to the work item, the way the repo does it. The user approves the commits, the push and the pull request for this work item"
             pr += rules.orderedCheckpoints.contains(.beforePR) && rules.asks ? ", but asks to see it before the pull request is opened (checkpoint below)." : ", so don't stop to ask for those."
+        } else if rules.mergeToMain {
+            let ask = rules.orderedCheckpoints.contains(.beforeMerge) && rules.asks ? " Ask before merging (checkpoint below)." : " The user approves this merge for this work item, so don't stop to ask for it."
+            return "Commit on a new branch from the default branch (in a worktree), and don't open a pull request. When the work is done and the tests pass, merge it into the default branch yourself: fetch, update the default branch from origin, merge your branch into it (resolve any conflicts and run the tests again), and push the default branch. Then delete the branch (local and remote) and remove the worktree, and log `done: merged into <default branch>`." + ask
         } else {
             pr = "Commit on a new branch (in a worktree) and push it, but don't open a pull request: report that the branch is ready."
         }
@@ -917,6 +1027,19 @@ public enum FactoryBrief {
     public static func catchUp(_ question: String) -> String {
         "The user is about to answer your question: “\(question)”. First give them a short catch-up, at most about 120 words, in exactly this shape and with no preamble:\n\n**Done so far**\n- 2 to 4 bullets\n\n**Decided**\n- the decisions made so far and why, in a few words each (or “Nothing yet”)\n\n**Why it asks**\nOne or two lines: what depends on the answer, and your recommendation."
     }
+
+    /// Goes before the brief of a work item the user put back in Up next.
+    public static func restart(_ r: FactoryRestart) -> String {
+        var s = "The user put this work item back to start again."
+        if let note = r.note { s += " What to do differently, in their words: “\(note)”." }
+        s += r.keepWork
+            ? " Carry on from the earlier attempt: find its branch (and pull request, if one is open) and build on it."
+            : " Start over: a new branch from the default branch. The earlier attempt's branch and pull request are only for reference; don't reuse them."
+        return s
+    }
+
+    /// Sent to a session the factory's pause stopped mid-step, when the factory resumes.
+    public static let resumed = "The factory was paused, which stopped you in the middle of a step, and it has resumed now. Check where you were (the files you were changing, `git status`, the last command you ran), then carry on with your work item."
 
     /// Sent to a task's session when the factory stops or its time is up.
     public static let windDown = "The factory is stopping. Finish the step you're on, commit and push work in progress to your branch, log where you stopped with `kb factory log \"stopped: <where>\"`, and don't start anything new."

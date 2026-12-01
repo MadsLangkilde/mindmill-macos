@@ -79,6 +79,8 @@ public final class SessionHub {
     @ObservationIgnored var lastMCPConfig: String?
     /// Sessions the platform's notifier was told about while they wait on the user.
     @ObservationIgnored var waitingNotified: Set<String> = []
+    @ObservationIgnored var landingsChecked: Date?
+    @ObservationIgnored var landingsRunning = false
     /// Where the sessions are saved; tests point it elsewhere.
     @ObservationIgnored public var storeURL = AppPaths.instanceFile("sessions.json")
     @ObservationIgnored public var crewDirectory: URL = CrewDir.url()
@@ -183,6 +185,16 @@ public final class SessionHub {
                      listed: Bool = false) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty else { return }
+        if let limit = engine.usage.limit {
+            // Nothing gets through until the limit resets; then it goes out after the session carries on.
+            s.inbox.append((text, display ?? trimmed))
+            s.limitStopped = true
+            s.chat.note("Waits for \(Brain.name)'s limit to reset at \(ClaudeLimit.when(limit.resetsAt ?? limit.resumeAt)), then goes out by itself: \(display ?? trimmed)")
+            save()
+            return
+        }
+        s.limitStopped = false
+        s.held = false
         if s.space == .plan, s.archived == true { s.archived = nil }
         if !s.chat.isRunning, !startProcess(for: s) { return }
         var message = trimmed
@@ -269,12 +281,16 @@ public final class SessionHub {
             switch event {
             case .sessionStarted(let id):
                 s.claudeSessionID = id
+            case .limited:
+                s.limitStopped = true
             case .turnResult(_, let isError, let tag):
                 s.updated = Date()
                 s.stateSince = Date()
                 self.save()
                 self.crewChanged()
-                if !s.inbox.isEmpty, !s.chat.isBusy {
+                if s.limitStopped, isError {
+                    // It carries on, with what waits in its inbox, once the limit resets (`resumeAfterLimit`).
+                } else if !s.inbox.isEmpty, !s.chat.isBusy {
                     let next = s.inbox.removeFirst()
                     self.send(next.text, in: s, display: next.display)
                 } else if s.stopAfterTurn, !s.chat.isBusy {
@@ -327,6 +343,24 @@ public final class SessionHub {
         }
     }
 
+    /// After a usage limit resets: every session it stopped carries on where it was, with its last message when that
+    /// never got an answer. A session a factory's pause holds waits for the factory to resume it.
+    public func resumeAfterLimit() {
+        loadIfNeeded()
+        var resumed = false
+        for s in list where s.limitStopped && !s.held && !sessionArchived(s) {
+            s.limitStopped = false
+            resumed = true
+            if s.chat.isBusy { continue }
+            let last = s.chat.lastShown.map { $0.display.count > 300 ? String($0.display.prefix(297)) + "…" : $0.display }
+            send(ClaudeModes.limitReset(lastMessage: last), in: s, display: "Carry on: \(Brain.name)'s limit has reset")
+        }
+        if resumed {
+            save()
+            crewChanged()
+        }
+    }
+
     /// Takes back a message: Claude stops if it had started on it. Returns the text and files to put back in the
     /// input box.
     public func cancelMessage(_ item: ClaudeChat.Item, in s: WorkSession) -> (text: String, attachments: [Attachment])? {
@@ -364,8 +398,31 @@ public final class SessionHub {
     public func stop(_ s: WorkSession) {
         s.chat.stop()
         s.inbox = []
+        s.held = true
         s.chat.items.append(.init(role: .status, text: "Stopped. Send a message to continue where it left off."))
         crewChanged()
+    }
+
+    /// Stops a session where it is for a factory's pause, keeping the messages waiting for it. Returns whether it
+    /// was in the middle of a turn.
+    @discardableResult
+    public func hold(_ s: WorkSession, note: String) -> Bool {
+        let working = s.chat.isBusy
+        if working || s.chat.isRunning { s.chat.stop() }
+        s.held = true
+        if working { s.chat.items.append(.init(role: .status, text: note)) }
+        crewChanged()
+        return working
+    }
+
+    /// Lets a held session take messages again; the first waiting one is sent now.
+    public func release(_ s: WorkSession) {
+        guard s.held else { return }
+        s.held = false
+        if !s.chat.isBusy, !s.inbox.isEmpty {
+            let next = s.inbox.removeFirst()
+            send(next.text, in: s, display: next.display)
+        }
     }
 
     /// Starts Claude again on the same conversation, so tools that dropped out (a claude.ai connector such as Claude
