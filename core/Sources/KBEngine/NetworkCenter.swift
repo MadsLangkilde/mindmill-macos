@@ -141,8 +141,9 @@ public final class NetworkCenter {
         }
     }
 
+    /// Announced while others may join, or while a phone may pair (so a phone on the same Wi-Fi finds it).
     func updateAdvert() {
-        guard settings.isOn, settings.advertise else {
+        guard settings.isOn || engine.remote.takesPairing, settings.advertise else {
             engine.remote.advert = nil
             return
         }
@@ -151,7 +152,7 @@ public final class NetworkCenter {
 
     func advertTXT() -> [String: String] {
         ["v": "1", "fp": engine.remote.fingerprint, "owner": ownerName, "key": String(ownerKeyID.prefix(16)),
-         "joining": settings.joining.rawValue]
+         "joining": settings.joining.rawValue, "pair": engine.remote.openPairing ? "open" : (engine.remote.takesPairing ? "code" : "off")]
     }
 
     /// The certificate's fingerprint changes when the listener starts: announce the new one.
@@ -279,7 +280,7 @@ public final class NetworkCenter {
         let nonce = (0..<2).map { _ in UUID().uuidString.replacingOccurrences(of: "-", with: "") }.joined().lowercased()
         client.joinNonce = nonce
         return ["nonce": .string(nonce), "name": .string(engine.platform.transport.machineName), "owner": ownerJSON,
-                "joining": .bool(settings.isOn)]
+                "joining": .bool(settings.isOn), "pairing": .string(engine.remote.openPairing ? "open" : "code")]
     }
 
     func join(_ client: RemoteClient, _ p: JSONValue) throws -> JSONValue {

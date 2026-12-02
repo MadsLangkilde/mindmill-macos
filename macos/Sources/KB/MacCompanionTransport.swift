@@ -251,4 +251,80 @@ final class MacDialer: CompanionDialing {
         }
         return NWCompanionConnection(NWConnection(to: endpoint, using: params), queue: queue)
     }
+
+    func fingerprint(host: String, port: Int) async -> String? {
+        guard let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return nil }
+        let seen = Seen()
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
+            let t = sec_trust_copy_ref(trust).takeRetainedValue()
+            if let leaf = (SecTrustCopyCertificateChain(t) as? [SecCertificate])?.first {
+                seen.fingerprint = RemoteIdentity.fingerprint(der: SecCertificateCopyData(leaf) as Data)
+            }
+            complete(true)
+        }, queue)
+        let params = NWParameters(tls: tls)
+        (params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = host.contains(":") ? .v6 : .any
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: p, using: params)
+        let q = queue
+        return await withCheckedContinuation { (k: CheckedContinuation<String?, Never>) in
+            let once = Seen()
+            @Sendable func finish(_ v: String?) {
+                guard !once.done else { return }
+                once.done = true
+                conn.cancel()
+                k.resume(returning: v)
+            }
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(seen.fingerprint)
+                case .failed, .waiting: finish(nil)
+                case .cancelled: finish(nil)
+                default: break
+                }
+            }
+            conn.start(queue: q)
+            q.asyncAfter(deadline: .now() + 3) { finish(nil) }
+        }
+    }
+}
+
+extension MacDialer {
+    func send(line: String, host: String, port: Int) async -> String? {
+        guard let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return nil }
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: p, using: .tcp)
+        let q = DispatchQueue(label: "dk.langkilde.kb.offer")
+        return await withCheckedContinuation { (k: CheckedContinuation<String?, Never>) in
+            let once = Seen()
+            @Sendable func finish(_ v: String?) {
+                q.async {
+                    guard !once.done else { return }
+                    once.done = true
+                    conn.cancel()
+                    k.resume(returning: v)
+                }
+            }
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    conn.send(content: Data(line.utf8), completion: .contentProcessed { error in
+                        if error != nil { return finish(nil) }
+                        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                            finish(data.map { String(decoding: $0, as: UTF8.self) })
+                        }
+                    })
+                case .failed, .waiting, .cancelled: finish(nil)
+                default: break
+                }
+            }
+            conn.start(queue: q)
+            q.asyncAfter(deadline: .now() + 4) { finish(nil) }
+        }
+    }
+}
+
+/// What a probe saw, written and read on the dial queue only.
+private final class Seen: @unchecked Sendable {
+    var fingerprint: String?
+    var done = false
 }

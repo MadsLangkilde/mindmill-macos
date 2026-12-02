@@ -34,7 +34,10 @@ struct RemoteSettingsView: View {
             Section("With the lid closed") { LidAwakeSettings() }
             Section("Starting Mindmill from the phone") { PhoneStartSetting() }
             if enabled, remote.isRunning {
-                Section("Pair a phone") { PairingView(remote: remote) }
+                Section("Pair a phone") {
+                    PairingAccessView(remote: remote)
+                    PairingView(remote: remote)
+                }
             }
             Section("Paired phones") { PairedPhonesView(remote: remote) }
             Section("Push to iPhones") { PushSettingsView(pusher: model.pusher) }
@@ -122,8 +125,29 @@ private struct AddressList: View {
 }
 
 /// The QR code and code while a phone may pair, then how it went.
+/// The owner's choice: a new phone needs the code shown here, or any phone that reaches this Mac may pair.
+private struct PairingAccessView: View {
+    @Bindable var remote: RemoteServer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("A new phone needs", selection: $remote.openPairing) {
+                Text("The code shown here").tag(false)
+                Text("No code: any phone may pair").tag(true)
+            }
+            .pickerStyle(.radioGroup)
+            Text(remote.openPairing
+                 ? "Any phone that reaches this Mac on the same Wi-Fi or your Tailscale can pair and use everything here, without asking. Switch back when your phones are paired."
+                 : "Phones on the same Wi-Fi or Tailscale find this Mac by themselves while the code shows; typing the code proves it's you.")
+                .font(.caption).foregroundStyle(remote.openPairing ? .orange : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PairingView: View {
     let remote: RemoteServer
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         if let outcome = remote.pairingOutcome, remote.pairing == nil {
@@ -167,9 +191,20 @@ private struct PairingView: View {
                     }
                 }
             }
+        } else if remote.openPairing {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("On the phone, open Mindmill and choose this Mac under Find. It pairs without a code.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                let offered = model.engine.links.offeredTo
+                if !offered.isEmpty {
+                    Text("Shown on \(offered.joined(separator: ", ")) over Tailscale.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Show Pairing Code Anyway") { remote.pairing = .new() }
+            }
         } else {
             AdaptiveCardLayout {
-                Text("Open Mindmill on the phone, choose Pair with a Mac, and scan the code shown here.")
+                Text("Open Mindmill on the phone. On the same Wi-Fi or Tailscale it finds this Mac by itself; otherwise scan the code shown here.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Show Pairing Code") { remote.pairing = .new() }
             }
@@ -178,12 +213,17 @@ private struct PairingView: View {
 
     private func details(code: PairingCode, left: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Scan this with the Mindmill app on your phone, or type the code:")
+            Text("On the phone, choose this Mac under Find (same Wi-Fi or Tailscale) or scan this code. Then type the code:")
                 .fixedSize(horizontal: false, vertical: true)
             Text(code.code).font(.title.monospacedDigit().weight(.semibold)).textSelection(.enabled)
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
                 Text("Waiting for the phone…").foregroundStyle(.secondary)
+            }
+            let offered = model.engine.links.offeredTo
+            if !offered.isEmpty {
+                Text("Shown on \(offered.joined(separator: ", ")) over Tailscale.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if remote.wrongAttempts > 0 {
                 Text("A phone tried a wrong code (\(remote.wrongAttempts) of \(RemoteServer.maxPairingAttempts)).")

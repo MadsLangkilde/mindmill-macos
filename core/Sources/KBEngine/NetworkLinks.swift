@@ -287,7 +287,20 @@ public final class RemoteMindmill {
 @MainActor
 @Observable
 public final class NetworkLinks {
+    /// Announced nearby (Bonjour) or found on the tailnet; one entry per Mindmill.
     public private(set) var nearby: [MindmillLink] = []
+    /// The ones found on the tailnet, by asking each computer there.
+    public private(set) var tailnet: [MindmillLink] = []
+    /// Whether each found Mindmill says it takes other Mindmills, by id; missing when it didn't say.
+    public private(set) var takesOthers: [String: Bool] = [:]
+    /// The computers online on the tailnet at the last look (this one left out), for phones to ask themselves.
+    public private(set) var tailnetComputers: [TailnetPeer] = []
+    /// The phones that took this Mac's pairing offer while its code shows, by the name they go by.
+    public private(set) var offeredTo: [String] = []
+    @ObservationIgnored private var offering: Task<Void, Never>?
+    @ObservationIgnored private var bonjour: [MindmillLink] = []
+    @ObservationIgnored private var tailnetScannedAt: Date?
+    @ObservationIgnored private var scanning: Task<Void, Never>?
     public private(set) var saved: [MindmillLink]
     public private(set) var mindmills: [String: RemoteMindmill] = [:]
     /// What each coupling's partner factory works on now, by coupling id.
@@ -312,14 +325,140 @@ public final class NetworkLinks {
         started = true
         dialer.browse { [weak self] found in self?.found(found) }
         for l in saved { mindmill(l).connect() }
-        engine.sessions.onTick.append { [weak self] in self?.syncCouplings() }
+        engine.sessions.onTick.append { [weak self] in
+            self?.syncCouplings()
+            Task { await self?.scanTailnet(maxAge: 300) }
+        }
+        Task { await scanTailnet() }
+        if engine.remote.takesPairing { offerPairing() }
     }
 
     private func found(_ services: [NearbyService]) {
         let own = engine.remote.fingerprint.lowercased()
-        nearby = services.compactMap { MindmillLink.nearby(service: $0.name, txt: $0.txt) }.filter { $0.fingerprint != own }
+        bonjour = services.compactMap { s -> MindmillLink? in
+            guard let l = MindmillLink.nearby(service: s.name, txt: s.txt), l.fingerprint != own else { return nil }
+            if let j = s.txt["joining"] { takesOthers[l.id] = j != NetworkJoining.off.rawValue }
+            return l
+        }
+        updateNearby()
+    }
+
+    /// Asks every computer on the tailnet whether a Mindmill runs there, unless that was done within `maxAge` seconds.
+    public func scanTailnet(maxAge: TimeInterval = 30) async {
+        if let t = scanning { return await t.value }
+        if let at = tailnetScannedAt, Date().timeIntervalSince(at) < maxAge { return }
+        guard let dialer = engine.platform.dialer else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let json = await tailscaleStatus()
+            let peers = json.map { TailnetPeer.computers(statusJSON: $0) } ?? []
+            tailnetComputers = peers
+            var found: [(MindmillLink, Bool?)] = []
+            await withTaskGroup(of: (MindmillLink, Bool?)?.self) { g in
+                for p in peers.prefix(32) { g.addTask { @MainActor in await Self.ask(p, dialer) } }
+                for await r in g { if let r { found.append(r) } }
+            }
+            let own = engine.remote.fingerprint.lowercased()
+            tailnet = found.map(\.0).filter { $0.fingerprint != own }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+            for (l, takes) in found { if let takes { takesOthers[l.id] = takes } }
+            tailnetScannedAt = Date()
+            updateNearby()
+        }
+        scanning = task
+        await task.value
+        scanning = nil
+    }
+
+    private func tailscaleStatus() async -> String? {
+        await TestShell.output("tailscale status --json 2>/dev/null", environment: engine.tests.environment, timeout: 8)
+    }
+
+    /// While a phone may pair (a code shows, or pairing is open): tells the phones on the tailnet every few seconds
+    /// that this Mac wants to pair, so their pairing screen lists it without a QR code. A code itself is never sent.
+    public func offerPairing() {
+        offering?.cancel()
+        offering = nil
+        offeredTo = []
+        guard engine.remote.takesPairing, let dialer = engine.platform.dialer else { return }
+        offering = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, engine.remote.takesPairing {
+                let remote = engine.remote
+                let phones = await tailscaleStatus().map { TailnetPeer.phones(statusJSON: $0) } ?? []
+                if let invite = remote.pairingInvite(), !phones.isEmpty {
+                    let left = remote.pairing.map { Int($0.expires.timeIntervalSinceNow) }
+                    let offer = PairingOffer(name: invite.name, owner: engine.network.ownerName, hosts: invite.hosts, port: invite.port,
+                                             fingerprint: invite.fingerprint, expiresIn: remote.openPairing ? 60 : max(0, left ?? 0),
+                                             open: remote.openPairing)
+                    let line = offer.line
+                    await withTaskGroup(of: String?.self) { g in
+                        for p in phones.prefix(16) {
+                            g.addTask { @MainActor in
+                                for h in p.hosts {
+                                    if let reply = await dialer.send(line: line, host: h, port: PairingOffer.port),
+                                       let device = PairingOffer.device(fromReply: reply) { return device.isEmpty ? p.name : device }
+                                }
+                                return nil
+                            }
+                        }
+                        for await d in g { if let d, !self.offeredTo.contains(d) { self.offeredTo.append(d) } }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(remote.pairing == nil ? 20 : 6))
+                if remote.pairing.map({ Date() >= $0.expires }) == true, !remote.openPairing { break }
+            }
+        }
+    }
+
+    /// One tailnet computer: its certificate and `join.challenge`, or nil when no Mindmill answers there.
+    private static func ask(_ peer: TailnetPeer, _ dialer: CompanionDialing) async -> (MindmillLink, Bool?)? {
+        let port = RemoteServer.defaultPort
+        for host in peer.hosts {
+            guard let fp = await dialer.fingerprint(host: host, port: port) else { continue }
+            let challenge = await oneCall(dialer, .host(host, port: port), fingerprint: fp, method: "join.challenge")
+            let l = MindmillLink.asked(fingerprint: fp, challenge: challenge, hosts: peer.hosts, port: port, fallbackName: peer.name)
+            return (l, challenge?["joining"]?.bool)
+        }
+        return nil
+    }
+
+    /// Opens a connection, asks one method without joining, and closes it; nil on any failure or after `timeout`.
+    static func oneCall(_ dialer: CompanionDialing, _ target: DialTarget, fingerprint: String, method: String,
+                        timeout: TimeInterval = 5) async -> JSONValue? {
+        let c = dialer.dial(target, fingerprint: fingerprint)
+        let answer = OneAnswer()
+        let result: JSONValue? = await withCheckedContinuation { k in
+            answer.set(k)
+            c.start(onText: { text in
+                switch RemoteMessage.decode(text) {
+                case .response("ask", let r)?: answer.finish(r)
+                case .failure("ask", _, _)?: answer.finish(nil)
+                default: break
+                }
+            }, onBinary: { _ in }, onClose: { answer.finish(nil) })
+            c.sendText(RemoteMessage.request(id: "ask", method: method, params: [:]).encoded())
+            Task {
+                try? await Task.sleep(for: .seconds(timeout))
+                answer.finish(nil)
+            }
+        }
+        c.close()
+        return result
+    }
+
+    /// Bonjour finds and tailnet finds as one list: an announced Mindmill also found on the tailnet gets its addresses.
+    private func updateNearby() {
+        var list = bonjour.map { b -> MindmillLink in
+            guard let t = tailnet.first(where: { $0.id == b.id }) else { return b }
+            var x = b
+            x.hosts = t.hosts
+            x.port = t.port
+            return x
+        }
+        list += tailnet.filter { t in !bonjour.contains { $0.id == t.id } }
+        nearby = list
         for n in nearby {
-            if let i = saved.firstIndex(where: { $0.id == n.id }), saved[i].service != n.service || saved[i].name != n.name {
+            if let i = saved.firstIndex(where: { $0.id == n.id }), saved[i].service != n.service || saved[i].name != n.name
+                || (!n.hosts.isEmpty && saved[i].hosts != n.hosts) {
                 saved[i] = saved[i].merged(with: n)
                 persist()
                 mindmills[n.id]?.update(saved[i])
@@ -434,5 +573,26 @@ public final class NetworkLinks {
                 }
             }
         }
+    }
+}
+
+/// One answer handed over once, whichever comes first: the reply, the connection closing or the timeout.
+private final class OneAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var k: CheckedContinuation<JSONValue?, Never>?
+    private var done = false
+
+    func set(_ k: CheckedContinuation<JSONValue?, Never>) {
+        lock.lock()
+        self.k = k
+        lock.unlock()
+    }
+
+    func finish(_ v: JSONValue?) {
+        lock.lock()
+        let k = done ? nil : self.k
+        done = true
+        lock.unlock()
+        k?.resume(returning: v)
     }
 }

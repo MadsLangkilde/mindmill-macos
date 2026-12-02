@@ -68,6 +68,15 @@ in `\n`:
 After `OK`, connect as usual with the backoff above; Mindmill needs a few seconds to start. Nothing answering on the
 launcher port means it is off, the Mac sleeps or it can't be reached: say so in the layout, never as a toast.
 
+## Pairing over Tailscale without a QR code
+
+Bonjour doesn't cross Tailscale. While the Mac shows a pairing code, it sends every phone online on its tailnet
+(`tailscale status`, OS android or iOS) one JSON line on TCP port 7879, every few seconds:
+`{"v":1,"kind":"mindmill.pair","name","owner","hosts":[…],"port","fp","expiresIn"}`. It carries no code. A phone with
+Mindmill open listens on 7879, takes lines only from Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48), lists
+the Mac on its pairing screen until `expiresIn` runs out, and answers one line: `{"ok":true,"device":"<phone name>"}`.
+The user taps the Mac and types the code; `pair` then works as with a scanned invite.
+
 ## Other people's Mindmills
 
 Besides the owner's own phones, other people's Mindmills (a Mac, a phone) can connect to see and use the factories
@@ -179,6 +188,7 @@ The owner's paired phones (never guests) manage it:
 |---|---|---|
 | `network.get` | | `owner{}`, `settings{joining, advertise, defaults[] (rules), editable[]}`, `joiningChoices[]{id, title}`, `people[]{id, name, email, status (approved/owner/blocked), via, devices[], words, teams[], connected[], lastSeen}`, `requests[]{id, name, email, device, words, at, waiting, teams[]}`, `invites[]{code, note, expires, usesLeft, link}`, `teams[]{project, title, members, you}` |
 | `network.save` | any of `joining`, `advertise`, `defaults[]`, `editable[]`, `name`, `email` (the owner's own) | as `network.get` |
+| `network.nearby` | `refresh?` (ask the tailnet again now) | `mindmills[]{id, name, owner, hosts[], port, fingerprint, takesOthers (bool or null), via (nearby/tailscale)}`: other Mindmills this Mac can reach. Bonjour doesn't cross Tailscale, so the Mac also asks each computer online on its tailnet (`tailscale status`) on port 7878: the certificate it shows and its `join.challenge`, without joining. Kept for 30 s; announced ones without an address are left out. Also `computers[]{name, hosts[]}`: the tailnet's computers, which the phone keeps and asks itself when no Mac is connected |
 | `network.decide` | `request`, `decision` (`allow`, `owner`, `deny`, `block`) | `done` |
 | `network.person` | `id`, `status` or `forget: true` | `done` |
 | `network.suggest` | `query`, `limit?` | `people[]{name, email, source (joined/team/ado/…), who}`: people to name in a rule while typing; `who` is the rule audience to use |

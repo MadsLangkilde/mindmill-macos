@@ -64,6 +64,7 @@ extension RemoteError: LocalizedError {
 public final class RemoteServer {
     public static let enabledKey = "remoteEnabled"
     public static let portKey = "remotePort"
+    public static let openPairingKey = "remoteOpenPairing"
     public static let defaultPort = 7878
     /// Wrong codes a pairing code takes before it stops working.
     public static let maxPairingAttempts = 5
@@ -78,8 +79,24 @@ public final class RemoteServer {
     public var devices = RemoteDevices()
     /// Shown while a phone may pair.
     public var pairing: PairingCode? {
-        didSet { if pairing != nil { pairingOutcome = nil; wrongAttempts = 0 } }
+        didSet {
+            if pairing != nil { pairingOutcome = nil; wrongAttempts = 0 }
+            if pairing != oldValue { onPairingChanged?() }
+        }
     }
+    /// The owner's choice: any phone that reaches this Mac (same Wi-Fi or Tailscale) may pair without a code. Off,
+    /// a phone needs the code shown in Settings → Remote.
+    public var openPairing = false {
+        didSet {
+            guard openPairing != oldValue else { return }
+            defaults.set(openPairing, forKey: Self.openPairingKey)
+            onPairingChanged?()
+        }
+    }
+    /// Whether a phone may pair now: a code shows, or pairing is open.
+    public var takesPairing: Bool { openPairing || (pairing.map { Date() < $0.expires } ?? false) }
+    /// A pairing code was shown or put away, or open pairing changed: the engine tells phones nearby.
+    @ObservationIgnored public var onPairingChanged: (() -> Void)?
     /// How the last pairing ended, until a new code is shown or it is dismissed.
     public var pairingOutcome: PairingOutcome?
     public private(set) var wrongAttempts = 0
@@ -134,6 +151,7 @@ public final class RemoteServer {
         self.transport = transport
         self.folder = folder
         self.defaults = defaults
+        openPairing = defaults.bool(forKey: Self.openPairingKey)
         if let data = try? Data(contentsOf: devicesURL), let d = try? JSONDecoder().decode(RemoteDevices.self, from: data) { devices = d }
     }
 
@@ -426,27 +444,29 @@ public final class RemoteServer {
 
     private func pair(id: String, params: JSONValue, client: RemoteClient) {
         let attempt = params["code"]?.string ?? ""
-        guard let code = pairing else {
-            client.send(.failure(id: id, code: "bad_code", message: "This Mac isn't showing a pairing code. Show one in Mindmill → Settings → Remote."))
-            return
-        }
-        guard code.accepts(attempt) else {
-            let expired = Date() >= code.expires
-            wrongAttempts += 1
-            let message: String
-            if expired {
-                message = "That pairing code has expired. Show a new one on the Mac."
-                pairing = nil
-                pairingOutcome = .failed("The code expired before the phone used it.")
-            } else if wrongAttempts >= Self.maxPairingAttempts {
-                message = "Too many wrong codes. Show a new one on the Mac."
-                pairing = nil
-                pairingOutcome = .failed("A phone tried \(Self.maxPairingAttempts) wrong codes, so this one stopped working.")
-            } else {
-                message = "That pairing code is wrong. Check the code on the Mac."
+        if !openPairing {
+            guard let code = pairing else {
+                client.send(.failure(id: id, code: "bad_code", message: "This Mac isn't showing a pairing code. Show one in Mindmill → Settings → Remote."))
+                return
             }
-            client.send(.failure(id: id, code: "bad_code", message: message))
-            return
+            guard code.accepts(attempt) else {
+                let expired = Date() >= code.expires
+                wrongAttempts += 1
+                let message: String
+                if expired {
+                    message = "That pairing code has expired. Show a new one on the Mac."
+                    pairing = nil
+                    pairingOutcome = .failed("The code expired before the phone used it.")
+                } else if wrongAttempts >= Self.maxPairingAttempts {
+                    message = "Too many wrong codes. Show a new one on the Mac."
+                    pairing = nil
+                    pairingOutcome = .failed("A phone tried \(Self.maxPairingAttempts) wrong codes, so this one stopped working.")
+                } else {
+                    message = "That pairing code is wrong. Check the code on the Mac."
+                }
+                client.send(.failure(id: id, code: "bad_code", message: message))
+                return
+            }
         }
         let (device, token) = devices.pair(name: params["name"]?.string ?? "Phone")
         client.platform = RemotePlatform.parse(params["platform"]?.string)
@@ -546,5 +566,11 @@ public final class RemoteServer {
     public func invite() -> PairingInvite? {
         guard let code = pairing, !fingerprint.isEmpty else { return nil }
         return PairingInvite(hosts: addresses, port: port, fingerprint: fingerprint, code: code.code, name: transport.machineName)
+    }
+
+    /// Where phones reach this Mac to pair, with the code when one shows and none when pairing is open.
+    public func pairingInvite() -> PairingInvite? {
+        guard takesPairing, !fingerprint.isEmpty else { return nil }
+        return PairingInvite(hosts: addresses, port: port, fingerprint: fingerprint, code: pairing?.code ?? "", name: transport.machineName)
     }
 }

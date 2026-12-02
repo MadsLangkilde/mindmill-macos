@@ -268,6 +268,16 @@ public protocol CompanionDialing: AnyObject {
     @MainActor func stopBrowsing()
     /// A connection that isn't started yet; `start` opens it, and `onClose` comes when it fails or ends.
     @MainActor func dial(_ target: DialTarget, fingerprint: String) -> CompanionConnection
+    /// The certificate fingerprint a Mindmill at `host` shows, without trusting it; nil when nothing answers there.
+    /// Only for finding Mindmills on the tailnet: connecting still pins it.
+    @MainActor func fingerprint(host: String, port: Int) async -> String?
+    /// Sends one line over plain TCP and gives back the one-line answer; nil when nothing answers. For pairing offers.
+    @MainActor func send(line: String, host: String, port: Int) async -> String?
+}
+
+extension CompanionDialing {
+    @MainActor public func fingerprint(host: String, port: Int) async -> String? { nil }
+    @MainActor public func send(line: String, host: String, port: Int) async -> String? { nil }
 }
 
 public enum CompanionListenerState: Equatable, Sendable {

@@ -191,6 +191,25 @@ import Testing
         #expect(host.factories.factory(shared)?.partnerClaims.isEmpty == true)
     }
 
+    @Test func aTailnetMindmillIsAskedWithoutJoining() async throws {
+        let (host, transport) = try makeEngine("host")
+        var s = NetworkSettings()
+        s.joining = .ask
+        host.network.save(s)
+        host.remote.start()
+        let listener = try #require(transport.listener)
+        let dialer = PipeDialer { conn in listener.onConnection?(conn) }
+        let challenge = await NetworkLinks.oneCall(dialer, .host("100.64.0.9", port: 7878), fingerprint: "ab", method: "join.challenge")
+        #expect(challenge?["joining"]?.bool == true)
+        let l = MindmillLink.asked(fingerprint: String(repeating: "AB", count: 32), challenge: challenge, hosts: ["100.64.0.9", "studio.tail.ts.net"],
+                                   port: 7878, fallbackName: "studio")
+        #expect(l.owner == host.network.ownerName)
+        #expect(l.name == challenge?["name"]?.string)
+        #expect(l.fingerprint == String(repeating: "ab", count: 32))
+        #expect(host.network.requests.isEmpty)
+        #expect(await NetworkLinks.oneCall(dialer, .host("x", port: 1), fingerprint: "ab", method: "no.such", timeout: 1) == nil)
+    }
+
     @Test func helloTellsPhonesTheyAreTheOwner() throws {
         let (engine, _) = try makeEngine()
         let hello = engine.helloResult()

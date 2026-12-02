@@ -117,6 +117,33 @@ final class FakeConnection: CompanionConnection, @unchecked Sendable {
         #expect(reloaded.devices.devices.isEmpty)
     }
 
+    @Test func openPairingLetsAPhonePairWithoutACode() async throws {
+        let transport = FakeTransport()
+        let server = RemoteServer(transport: transport, folder: folder, defaults: defaults)
+        var changes = 0
+        server.onPairingChanged = { changes += 1 }
+        server.start()
+        #expect(!server.takesPairing && server.pairingInvite() == nil)
+
+        server.openPairing = true
+        #expect(changes == 1 && server.takesPairing)
+        #expect(server.pairingInvite()?.code == "")
+        #expect(RemoteServer(transport: FakeTransport(), folder: folder, defaults: defaults).openPairing)
+
+        let phone = FakeConnection()
+        transport.listener?.onConnection?(phone)
+        await request(phone, "1", "pair", ["code": "", "name": "Pixel"])
+        #expect(phone.sent.last?["result"]?["token"]?.string?.isEmpty == false)
+        #expect(server.pairingOutcome == .paired(name: "Pixel"))
+
+        server.openPairing = false
+        let other = FakeConnection()
+        transport.listener?.onConnection?(other)
+        await request(other, "2", "pair", ["code": "", "name": "Stranger"])
+        #expect(other.sent.last?["error"]?["code"]?.string == "bad_code")
+        #expect(changes == 2)
+    }
+
     @Test func platformsGetOnlyWhatTheyCanUseAndPushRegisters() async throws {
         let transport = FakeTransport()
         let server = RemoteServer(transport: transport, folder: folder, defaults: defaults)

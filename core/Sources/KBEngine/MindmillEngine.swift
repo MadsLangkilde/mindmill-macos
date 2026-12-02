@@ -238,6 +238,10 @@ public final class MindmillEngine {
             return try await self.call(method, params, from: client)
         }
         remote.onRunning = { [weak self] in self?.network.listenerStarted() }
+        remote.onPairingChanged = { [weak self] in
+            self?.links.offerPairing()
+            self?.network.updateAdvert()
+        }
         remote.handleBinary = { [weak self] client, data in self?.receivedBinary(data, from: client) }
         remote.onClientClosed = { [weak self] client in self?.clientClosed(client) }
         actions.onRun = { [weak self] name, channel, result in self?.forwardVoiceAction(name, channel, result) }

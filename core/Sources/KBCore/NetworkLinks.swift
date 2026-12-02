@@ -223,3 +223,92 @@ public enum CouplingDecisions {
         return out
     }
 }
+
+/// A computer on the user's tailnet (`tailscale status --json`) where another Mindmill may run. Bonjour doesn't cross
+/// Tailscale, so these are asked one by one instead.
+public struct TailnetPeer: Equatable, Sendable {
+    public var name: String
+    /// The MagicDNS name, without the trailing dot.
+    public var dnsName: String?
+    public var ip: String?
+    public var os: String
+
+    public init(name: String, dnsName: String? = nil, ip: String? = nil, os: String) {
+        self.name = name
+        self.dnsName = dnsName
+        self.ip = ip
+        self.os = os
+    }
+
+    /// Where to reach it: the address first (no name lookup), then the name.
+    public var hosts: [String] { [ip, dnsName].compactMap { $0 } }
+
+    /// The computers online on the tailnet, phones and tablets left out.
+    public static func computers(statusJSON: String) -> [TailnetPeer] { online(statusJSON, os: ["macos", "windows", "linux"]) }
+
+    /// The phones and tablets online on the tailnet.
+    public static func phones(statusJSON: String) -> [TailnetPeer] { online(statusJSON, os: ["android", "ios"]) }
+
+    private static func online(_ statusJSON: String, os kinds: Set<String>) -> [TailnetPeer] {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any],
+              let peers = obj["Peer"] as? [String: Any] else { return [] }
+        return peers.values.compactMap { v -> TailnetPeer? in
+            guard let p = v as? [String: Any], p["Online"] as? Bool == true else { return nil }
+            let os = (p["OS"] as? String ?? "").lowercased()
+            guard kinds.contains(os) else { return nil }
+            let dns = (p["DNSName"] as? String).map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.flatMap { $0.isEmpty ? nil : $0 }
+            let ip = (p["TailscaleIPs"] as? [String])?.first { !$0.contains(":") }
+            guard ip != nil || dns != nil else { return nil }
+            return TailnetPeer(name: p["HostName"] as? String ?? dns ?? ip ?? "", dnsName: dns, ip: ip, os: os)
+        }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+}
+
+extension MindmillLink {
+    /// A Mindmill asked directly at `hosts` (not announced): its certificate and what its `join.challenge` said.
+    public static func asked(fingerprint: String, challenge: JSONValue?, hosts: [String], port: Int, fallbackName: String) -> MindmillLink {
+        MindmillLink(id: id(fingerprint: fingerprint), name: challenge?["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName,
+                     owner: challenge?["owner"]?["name"]?.string ?? "", hosts: hosts, port: port, fingerprint: fingerprint)
+    }
+}
+
+/// What a Mac sends the phones on its tailnet while it shows a pairing code, so a phone's pairing screen lists it
+/// without a QR code (Bonjour doesn't cross Tailscale). One JSON line to the phone's port 7879; the phone answers with
+/// one line naming itself. It carries no code: the code is still typed from the Mac's screen.
+public struct PairingOffer: Equatable, Sendable {
+    public static let port = 7879
+    public var name: String
+    public var owner: String
+    public var hosts: [String]
+    public var port: Int
+    public var fingerprint: String
+    /// Seconds the offer lasts, so the phone needn't trust the Mac's clock.
+    public var expiresIn: Int
+    /// The owner lets any phone pair without a code.
+    public var open: Bool
+
+    public init(name: String, owner: String, hosts: [String], port: Int, fingerprint: String, expiresIn: Int, open: Bool = false) {
+        self.name = name
+        self.owner = owner
+        self.hosts = hosts
+        self.port = port
+        self.fingerprint = fingerprint
+        self.expiresIn = expiresIn
+        self.open = open
+    }
+
+    public var line: String {
+        let o: JSONValue = ["v": 1, "kind": "mindmill.pair", "name": .string(name), "owner": .string(owner),
+                            "hosts": .array(hosts.map(JSONValue.string)), "port": .number(Double(port)),
+                            "fp": .string(fingerprint), "expiresIn": .number(Double(expiresIn)), "open": .bool(open)]
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return ((try? enc.encode(o)).map { String(decoding: $0, as: UTF8.self) } ?? "{}") + "\n"
+    }
+
+    /// The phone's answer: the name it goes by, or nil when it didn't take the offer.
+    public static func device(fromReply reply: String) -> String? {
+        guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(reply.utf8)), v["ok"]?.bool == true else { return nil }
+        return v["device"]?.string ?? ""
+    }
+}
