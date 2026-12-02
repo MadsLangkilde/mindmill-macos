@@ -265,6 +265,8 @@ final class AppModel {
     var listSearch: [String: String] = [:]
     /// Signing Claude Code in again when a session's login fails.
     let claudeSignIn = ClaudeSignIn()
+    /// Whether a newer Mindmill is out: at launch and from Check for Updates….
+    let updates = UpdateChecker()
     /// Remote access for paired phones (Settings → Remote).
     var remote: RemoteServer { engine.remote }
     let pusher = APNsPusher()

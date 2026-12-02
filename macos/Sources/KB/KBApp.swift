@@ -187,6 +187,9 @@ struct KBCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            CheckForUpdatesButton(updates: model.updates)
+        }
         CommandGroup(after: .appSettings) {
             Button("Set Up Mindmill…") { model.onboardingForced = true }
             if model.instances.instances.count > 1 {

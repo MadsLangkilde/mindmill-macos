@@ -19,7 +19,7 @@ write outside the session's project without `--cross-project`.
 ## Install
 
 **On a new Mac:** open `Mindmill-<version>.dmg`, drag Mindmill to Applications and open it. Mindmill isn't notarized yet, so the
-first time macOS asks: System Settings → Privacy & Security → **Open Anyway** (or right-click Mindmill → Open). Nothing
+first time macOS asks: System Settings → Privacy & Security → **Open Anyway**. Nothing
 else is needed up front: the plugin is inside the app.
 
 The first time it opens, Mindmill walks through setup:
@@ -39,8 +39,8 @@ Setup also comes back by itself when the folder Mindmill is set to holds no know
 **Mindmill → Set Up Mindmill…**, or **Settings → Connections** for just the tools and the calendar. **Settings → AI** changes
 the brain and the model per task.
 
-**Building it:** `macos/build.sh --install` puts `Mindmill.app` in `~/Applications`; `macos/package.sh` builds the DMG in
-`macos/build/`. Set `KB_SIGN_IDENTITY` to sign with a Developer ID. **Settings → AI → Plugin folder** points Mindmill at a
+**Building it:** `macos/build.sh --install` puts `Mindmill.app` in `~/Applications`; `macos/build.sh --release` builds the DMG in
+`macos/build/` (see [Updates and releases](#updates-and-releases)). Set `KB_SIGN_IDENTITY` to sign with a Developer ID. **Settings → AI → Plugin folder** points Mindmill at a
 checkout you edit instead of the plugin inside the app.
 
 **Only the plugin**, without the app:
@@ -52,6 +52,21 @@ checkout you edit instead of the plugin inside the app.
 
 The knowledge base defaults to `~/projects/knowledge`. Change it in `~/.config/kb/config.json`
 (`{"root": "…"}`, shared with the app) or via `/plugin configure mindmill`. `/mindmill` opens the app on the current project.
+
+## Updates and releases
+
+**Updates.** A few seconds after it opens, Mindmill reads `https://software.guldfisklabs.com/mindmill/releases.json`,
+the feed the website's download page comes from. When the newest release there for macOS has a higher version than
+the running app, a popup shows what's new in each release since yours, newest first, with **Download** (opens the
+release's DMG, or the product page, in the browser), **Skip This Version** (the launch check stays quiet about that
+version) and **Later**. A check at launch that fails says nothing. **Mindmill → Check for Updates…** checks at once,
+shows a skipped version too, and otherwise says you have the newest version or why it couldn't check. The request
+carries only `Mindmill/<version>` as its User-Agent.
+
+**Making a release.** Set `version` in `.claude-plugin/plugin.json`: the app's version comes from it, and its build
+number is the commit count. `macos/build.sh --release` then builds and signs the app as usual and packs
+`macos/build/Mindmill-<version>.dmg`: the app, a link to Applications and a Read Me First (add `--install` to install
+it too). Upload the DMG and add the release to the feed with the DMG's `url`.
 
 ## Skills
 

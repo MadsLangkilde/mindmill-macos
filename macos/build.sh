@@ -1,13 +1,16 @@
 #!/bin/bash
-# Builds Mindmill.app into macos/build. With --install, also copies it to ~/Applications.
+# Builds Mindmill.app into macos/build. With --release, also packs it into build/Mindmill-<version>.dmg to hand out;
+# with --install, also copies it to ~/Applications. The two can be combined.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 INSTALL=0
+RELEASE=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
-    *) echo "usage: $0 [--install]" >&2; exit 2 ;;
+    --release) RELEASE=1 ;;
+    *) echo "usage: $0 [--release] [--install]" >&2; exit 2 ;;
   esac
 done
 
@@ -38,6 +41,8 @@ done
 find "$PLUGIN" -name __pycache__ -type d -prune -exec rm -rf {} +
 find "$PLUGIN" -name .DS_Store -delete
 VERSION="$(python3 -c 'import json;print(json.load(open("../.claude-plugin/plugin.json"))["version"])' 2>/dev/null || echo 0.1.0)"
+# Every commit gets its own build number.
+BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,7 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>dk.langkilde.kb</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>KBGitCommit</key><string>$(git -C "$(dirname "$0")" rev-parse --short HEAD 2>/dev/null || echo dev)$(git -C "$(dirname "$0")" diff --quiet HEAD 2>/dev/null || echo "+")</string>
   <key>KBBuildDate</key><string>$(date "+%Y-%m-%d %H:%M")</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -84,7 +89,31 @@ if [ -n "${KB_SIGN_IDENTITY:-}" ]; then
 else
   codesign -s - --force --deep -r='designated => identifier "dk.langkilde.kb"' "$APP"
 fi
-echo "Built $(pwd)/$APP"
+echo "Built $(pwd)/$APP ($VERSION, build $BUILD)"
+
+# The disk image to send someone: the app, a link to Applications, and how to open it the first time. The app isn't
+# notarized, so macOS asks the user to allow it once.
+if [ "$RELEASE" = 1 ]; then
+  STAGE=build/dmg
+  DMG="build/Mindmill-$VERSION.dmg"
+  rm -rf "$STAGE" "$DMG"
+  mkdir -p "$STAGE"
+  cp -R "$APP" "$STAGE/"
+  ln -s /Applications "$STAGE/Applications"
+  cat > "$STAGE/Read Me First.txt" <<TXT
+Mindmill $VERSION
+
+1. Drag Mindmill to Applications.
+2. Open Mindmill. The first time, macOS says it can't check it: open System Settings → Privacy & Security,
+   scroll down and click Open Anyway next to Mindmill.
+3. Mindmill walks you through the rest: Claude Code, signing in, where your knowledge base lives, and your tools.
+
+Mindmill needs macOS 14 or later.
+TXT
+  hdiutil create -volname "Mindmill $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$STAGE"
+  echo "Packed $(pwd)/$DMG"
+fi
 
 if [ "$INSTALL" = 1 ]; then
   DEST="$HOME/Applications/Mindmill.app"

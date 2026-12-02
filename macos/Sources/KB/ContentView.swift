@@ -178,6 +178,7 @@ struct ContentView: View {
         .sheet(item: $model.projectSettingsRequest) { request in
             ProjectSettingsSheet(request: request)
         }
+        .modifier(UpdatePrompts())
         .onAppear {
             model.startCrewEngine()
             model.openWindowAction = { id, value in

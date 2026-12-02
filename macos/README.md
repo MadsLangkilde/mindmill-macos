@@ -9,6 +9,7 @@ made by Claude or another editor appear immediately.
 ```sh
 ./build.sh            # swift build -c release, assembles and ad-hoc signs build/Mindmill.app
 ./build.sh --install  # also copies it to ~/Applications/Mindmill.app and registers the kb:// scheme
+./build.sh --release  # also packs build/Mindmill-<version>.dmg (combine with --install as you like)
 swift test            # the app target's own tests (the shared code's tests run in ../core)
 ```
 
