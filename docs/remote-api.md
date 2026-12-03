@@ -144,7 +144,7 @@ A guest may call only these; anything else fails with **`forbidden`** (and a fac
 | Method | Needs | Result |
 |---|---|---|
 | `hello` / `state` | | as the `admitted` answer |
-| `factories.shared` | | `factories[]`: `id, name, status, running, owner{}, can[]` (their permissions), plus what `factories.status` gives when they may `view` |
+| `factories.shared` | | `factories[]`: `id, name, status, running, owner{}, can[]` (their permissions), `scopes[]` (`id, title`: the scopes it works in), plus what `factories.status` gives when they may `view` |
 | `factory.config.get` | `view` | as for the owner, plus `can[]`, `editable[]` (the rule keys they may change) and `owner{}`; `options.scopes` only the factory's own |
 | `factory.config.save` | `edit` | `id`, `rules{}` with only `editable` keys (others: `forbidden`); the name can't change |
 | `action.run` | per action | `factories.status` (see; only theirs), `factory.board`, `factory.get` (view), `factory.answer`, `factory.question.skip` (answer), `factory.start`/`pause`/`resume`/`stop`/`item.requeue`/`item.skip` (control), `factory.update`, `factory.settings` (edit, editable keys only). `params.factory` must be the factory's id |

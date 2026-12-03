@@ -433,6 +433,9 @@ public final class NetworkCenter {
             var o: [String: JSONValue] = ["id": .string(f.id), "name": .string(f.name),
                                           "status": .string(f.run.map { $0.isPaused ? "paused" : $0.status.rawValue } ?? "never"),
                                           "running": .bool(f.isRunning), "owner": ownerJSON,
+                                          "scopes": .array(f.rules.scopes.map { id in
+                                              ["id": .string(id), "title": .string(engine.index.project(id)?.title ?? id)]
+                                          }),
                                           "can": .array(FactoryPermission.allCases.filter(can.contains).map { .string($0.rawValue) })]
             if can.contains(.view), case .object(let full) = engine.factories.statusJSON(f) {
                 o.merge(full) { mine, _ in mine }

@@ -15,6 +15,8 @@ enum ProjectPane: Equatable {
 struct AddProjectRequest: Identifiable {
     let id = UUID()
     var project: String?
+    /// Opens the project group with a new scope to set up, for one that shows several projects.
+    var newScope = false
 }
 
 /// Scans run in the engine (`ScanRunner`); these are what the views call.

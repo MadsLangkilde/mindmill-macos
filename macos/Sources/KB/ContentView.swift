@@ -26,6 +26,9 @@ struct ContentView: View {
             } else if model.mode == .build {
                 BuildView()
                     .modifier(ModeFadeIn())
+            } else if model.selectedMindmill != nil {
+                RemotePlanPlaceholder()
+                    .modifier(ModeFadeIn())
             } else {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
                     SidebarView()
@@ -67,8 +70,9 @@ struct ContentView: View {
             #else
             ToolbarItem(placement: .navigation) { ModePicker() }
             #endif
-            if !model.showOnboarding && !model.index.groups.isEmpty {
-                ToolbarItem(placement: .navigation) { ProjectSwitcher() }
+            if !model.showOnboarding {
+                ToolbarItem(placement: .navigation) { MindmillSwitcher() }
+                ToolbarItem(placement: .navigation) { ScopeSwitcher() }
             }
             if !model.showOnboarding { ToolbarItem(placement: .primaryAction) { UsageButton() } }
             ToolbarItem(placement: .primaryAction) { SyncButton() }
@@ -88,7 +92,7 @@ struct ContentView: View {
             FactoryRulesSheet(request: request)
         }
         .sheet(item: $model.addProjectRequest) { request in
-            ProjectsSheet(start: request.project.map { .project($0, addLocation: true) } ?? .new)
+            ProjectsSheet(start: request.project.map { request.newScope ? .newScope($0) : .project($0, addLocation: true) } ?? .new)
         }
         .sheet(isPresented: $model.scopesSheet) {
             ProjectsSheet(start: .current)
@@ -287,8 +291,6 @@ struct SidebarView: View {
             RemindersRow()
             GoalsRow()
             Divider()
-            ProjectPicker()
-            Divider()
             if let project = model.project {
                 List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectSidebar($0) })) {
                     ProjectSidebarRow(project: project)
@@ -300,7 +302,7 @@ struct SidebarView: View {
                     reorderable("Work", order: $workOrder, defaults: SidebarOrder.work, project: project.id)
                 }
                 .listStyle(.sidebar)
-                // Space under the scope picker that scrolling or a restored selection can't take away.
+                // Space under the rows above that scrolling or a restored selection can't take away.
                 .padding(.top, 8)
                 Divider()
                 Button {
@@ -437,137 +439,6 @@ struct TodayRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .help("The day plan across all scopes (⌘0)")
-    }
-}
-
-/// The project menu: every project with its scopes, and where to set them up.
-struct ProjectMenuItems: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        ForEach(model.index.groups) { g in
-            Section(g.title) {
-                ForEach(g.scopes.compactMap { model.index.project($0) }) { p in
-                    Button {
-                        model.selectProject(p.id)
-                    } label: {
-                        if p.id == model.projectID {
-                            Label(p.title, systemImage: "checkmark")
-                        } else {
-                            Text(p.title)
-                        }
-                    }
-                }
-            }
-        }
-        Divider()
-        Button("New Project…") { model.addProjectRequest = AddProjectRequest() }
-        Button("Edit Projects and Scopes…") { model.scopesSheet = true }
-    }
-}
-
-/// The current project and scope in the toolbar, in Plan and Build alike; a click switches.
-struct ProjectSwitcher: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Menu {
-            ProjectMenuItems()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "square.stack.3d.up")
-                Text(label)
-            }
-        }
-        .fixedSize()
-        .help("Switch project or scope (⌃⌘1–9 picks a project)")
-    }
-
-    private var label: String {
-        guard let p = model.project else { return "No project" }
-        guard let g = model.selectedGroup else { return p.title }
-        return p.wide || g.title == p.title ? g.title : "\(g.title) · \(p.title)"
-    }
-}
-
-struct ProjectPicker: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Menu {
-                ForEach(model.index.groups) { g in
-                    Button {
-                        model.selectGroup(g.id)
-                    } label: {
-                        if g.id == model.selectedGroup?.id {
-                            Label(g.title, systemImage: "checkmark")
-                        } else {
-                            Text(g.title)
-                        }
-                    }
-                }
-                Divider()
-                Button("New Project…") { model.addProjectRequest = AddProjectRequest() }
-                Button("Edit Projects and Scopes…") { model.scopesSheet = true }
-            } label: {
-                Text((model.selectedGroup?.title ?? "Project").uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(model.index.groups.count > 1 ? .visible : .hidden)
-            .fixedSize()
-            .help("Switch project")
-            HStack(spacing: 6) {
-                Menu {
-                    if let g = model.selectedGroup {
-                        ForEach(g.scopes.compactMap { model.index.project($0) }) { p in
-                            Button {
-                                model.selectProject(p.id)
-                            } label: {
-                                if p.id == model.projectID {
-                                    Label(p.title, systemImage: "checkmark")
-                                } else {
-                                    Text(p.title)
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Edit Projects and Scopes…") { model.scopesSheet = true }
-                } label: {
-                    Text(model.project?.title ?? "No scope")
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.visible)
-                .disabled(model.index.projects.isEmpty)
-                .help("Switch scope")
-                Spacer(minLength: 0)
-                if let p = model.project {
-                    Button {
-                        model.projectSettingsRequest = ProjectSettingsRequest(project: p.id)
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("\(p.title) settings: tracker, conventions, knowledge sources")
-                }
-            }
-            if let p = model.project {
-                Text(p.wide ? (model.index.overviewSpansAll ? "Everything in Mindmill" : "Project-wide scope")
-                     : KBLayout.of(root: model.rootURL).teamDir(p.id) != nil ? "Scope · team knowledge in the repo" : "Scope · \(p.id)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.top, 18)
-        .padding(.bottom, 10)
     }
 }
 

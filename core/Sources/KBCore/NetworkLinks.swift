@@ -78,6 +78,12 @@ public struct SharedFactory: Equatable, Sendable, Identifiable {
         public var id: Int { workItem }
     }
 
+    /// A scope the factory works in, as its owner names it.
+    public struct Scope: Equatable, Hashable, Sendable, Identifiable {
+        public var id: String
+        public var title: String
+    }
+
     public var id: String
     public var name: String
     public var status: String
@@ -86,6 +92,8 @@ public struct SharedFactory: Equatable, Sendable, Identifiable {
     public var maxParallel: Int?
     public var tasks: [Task]
     public var questions: [Question]
+    /// Empty from a Mindmill too old to say.
+    public var scopes: [Scope] = []
 
     public var isPaused: Bool { status == "paused" }
 
@@ -102,6 +110,10 @@ public struct SharedFactory: Equatable, Sendable, Identifiable {
             questions: (v["questions"]?.array ?? []).compactMap { q in
                 guard let id = q["id"]?.string else { return nil }
                 return Question(id: id, text: q["text"]?.string ?? "", options: q["options"]?.strings ?? [], workItem: q["workItem"]?.int)
+            },
+            scopes: (v["scopes"]?.array ?? []).compactMap { s in
+                guard let id = s["id"]?.string else { return nil }
+                return Scope(id: id, title: s["title"]?.string ?? id)
             })
     }
 

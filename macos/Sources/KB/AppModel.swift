@@ -201,6 +201,10 @@ final class AppModel {
             if oldValue != buildSelection, let old = engine.sessions.session(oldValue) { engine.sessions.discardIfEmpty(old) }
         }
     }
+    /// The Mindmill the window shows: nil is this Mac's, otherwise another one's `MindmillLink.id`.
+    var selectedMindmill: String?
+    /// The scope chosen among another Mindmill's shared factories; nil shows them all.
+    var remoteScope: String?
     var factoryEditor: FactoryEditRequest?
     var workItemDetails: [Int: WorkItemDetail] = [:]
     var claudeFind = ClaudeFind()
@@ -459,7 +463,7 @@ final class AppModel {
 
     var windowTitle: String {
         guard let project else { return "Mindmill" }
-        return "Mindmill — \(project.title)"
+        return "Mindmill — \(scopeChoiceTitle(project.id))"
     }
 
     var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -632,7 +636,6 @@ final class AppModel {
         showProposedFacts = false
             showLooseTasks = false
         UserDefaults.standard.set(id, forKey: Self.lastProjectKey)
-        rememberScope(id)
         testProjectOpened(id)
         if !keepSearchScope { searchAllProjects = false }
         closeDocument()

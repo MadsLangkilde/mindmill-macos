@@ -120,18 +120,18 @@ struct BuildView: View {
     }
 
     @ViewBuilder private var detailContent: some View {
-        if model.buildSelection == AppModel.testTag {
+        if let id = model.selectedMindmill {
+            if let f = model.remoteSelection?.factory {
+                RemoteFactoryView(mindmillID: id, factoryID: f).id(id + "/" + f)
+            } else {
+                RemoteMindmillView(id: id).id(id)
+            }
+        } else if model.buildSelection == AppModel.testTag {
             TestView()
         } else if model.buildSelection == AppModel.readyTag {
             ReadyToStartView()
         } else if model.buildSelection?.hasPrefix(AppModel.factoryTag) == true {
             FactoryView(factoryID: model.selectedFactoryID)
-        } else if let r = model.remoteSelection {
-            if let f = r.factory {
-                RemoteFactoryView(mindmillID: r.mindmill, factoryID: f).id(r.mindmill + "/" + f)
-            } else {
-                RemoteMindmillView(id: r.mindmill).id(r.mindmill)
-            }
         } else if let raw = model.buildSelection, raw.hasPrefix("pr:"), let id = Int(raw.dropFirst(3)) {
             PullRequestDetailView(id: id, inBuild: true).id(id)
         } else if let s = model.session(model.buildSelection), s.role != .overseer {
@@ -259,8 +259,20 @@ struct BuildSidebar: View {
     }
 
     var body: some View {
+        if let id = model.selectedMindmill {
+            RemoteBuildSidebar(id: id)
+        } else {
+            local
+        }
+    }
+
+    /// The chosen project's or scope's sessions and factories; All shows every one.
+    private var local: some View {
         let query = model.listQuery(.buildSessions)
-        VStack(spacing: 0) {
+        let visible = model.index.visibleScopes(model.projectID)
+        let inScope: (String?) -> Bool = { s in visible.map { v in s.map(v.contains) ?? false } ?? true }
+        let factories = model.factories.filter { f in visible.map { !$0.isDisjoint(with: f.rules.scopes) } ?? true }
+        return VStack(spacing: 0) {
             ListSearchField(key: .buildSessions, prompt: "Search sessions")
             List(selection: Binding(get: { model.buildSelection ?? Self.overviewTag },
                                     set: { model.buildSelection = $0 == Self.overviewTag ? nil : $0 })) {
@@ -270,9 +282,9 @@ struct BuildSidebar: View {
                 }
                 if query.isEmpty { TestSidebarRow().tag(AppModel.testTag) }
                 if query.isEmpty { ReadySidebarRow().tag(AppModel.readyTag) }
-                if query.isEmpty, !model.factories.isEmpty {
+                if query.isEmpty, !factories.isEmpty {
                     Section {
-                        ForEach(model.factories) { f in
+                        ForEach(factories) { f in
                             FactoryListRow(factory: f).tag(AppModel.factoryTag + f.id)
                         }
                     } header: {
@@ -285,10 +297,9 @@ struct BuildSidebar: View {
                         }
                     }
                 }
-                if query.isEmpty { RemoteMindmillsSection() }
                 if !query.isEmpty {
                     // Every session, older and archived ones too, newest first.
-                    let found = model.buildSessions.filter { $0.role != .overseer && $0.matches(query) }.sorted { $0.updated > $1.updated }
+                    let found = model.buildSessions.filter { $0.role != .overseer && inScope($0.project) && $0.matches(query) }.sorted { $0.updated > $1.updated }
                     if found.isEmpty {
                         Section("Found · 0") { ListSearchNoMatch(query: query) }
                     }
@@ -307,10 +318,21 @@ struct BuildSidebar: View {
                         }
                     }
                 } else {
-                    let top = model.topLevelBuildSessions
+                    let all = model.topLevelBuildSessions
+                    let top = all.filter { inScope($0.project) }
                     if top.isEmpty {
                         Section("Sessions") {
-                            Text("No sessions yet").foregroundStyle(.secondary).font(.callout)
+                            if all.isEmpty {
+                                Text("No sessions yet").foregroundStyle(.secondary).font(.callout)
+                            } else {
+                                Text("No sessions in \(model.projectID.map(model.scopeChoiceTitle) ?? "this scope") yet.")
+                                    .foregroundStyle(.secondary).font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let everything = ScopeChoices(model.index).all {
+                                    Button("Show All \(all.count)") { model.selectProject(everything) }
+                                        .buttonStyle(.link)
+                                }
+                            }
                         }
                     }
                     ForEach(ScopeSections.split(top, order: model.index.projects.map(\.id)) { $0.project }, id: \.scope) { section in
@@ -320,7 +342,7 @@ struct BuildSidebar: View {
                             ScopeSectionHeader(scope: section.scope, sessions: section.items)
                         }
                     }
-                    let archived = model.archivedBuildSessions
+                    let archived = model.archivedBuildSessions.filter { inScope($0.project) }
                     if !archived.isEmpty {
                         FoldableSection(isExpanded: $showArchived) {
                             ForEach(archived) { s in

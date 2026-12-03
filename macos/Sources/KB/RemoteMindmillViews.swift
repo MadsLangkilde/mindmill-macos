@@ -18,6 +18,10 @@ extension AppModel {
 
     func showRemote(_ mindmill: String, factory: String? = nil) {
         mode = .build
+        if selectedMindmill != mindmill {
+            selectedMindmill = mindmill
+            remoteScope = nil
+        }
         buildSelection = Self.remoteTag + mindmill + (factory.map { "/" + $0 } ?? "")
     }
 
@@ -33,7 +37,7 @@ extension AppModel {
 }
 
 /// A dot for a connection's state.
-private struct LinkDot: View {
+struct LinkDot: View {
     let state: RemoteMindmill.State?
 
     var body: some View {
@@ -44,71 +48,6 @@ private struct LinkDot: View {
         default: .secondary.opacity(0.5)
         }
         Circle().fill(color).frame(width: 7, height: 7)
-    }
-}
-
-// MARK: - Build's sidebar
-
-/// Build's sidebar: the Mindmills nearby or joined before, and the factories they share with me.
-struct RemoteMindmillsSection: View {
-    @Environment(AppModel.self) private var model
-    @State private var connecting = false
-
-    var body: some View {
-        let links = model.links
-        Section {
-            if links.all.isEmpty {
-                Text("None nearby. Others show here when they share theirs.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(links.all) { link in
-                let m = links.mindmills[link.id]
-                HStack(spacing: 8) {
-                    Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(link.name).font(.body.weight(.medium)).lineLimit(2)
-                        Text(subtitle(link, m)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    LinkDot(state: m?.state)
-                }
-                .padding(.vertical, 2)
-                .tag(AppModel.remoteTag + link.id)
-                if let m, m.state == .admitted {
-                    ForEach(m.factories) { f in
-                        HStack(spacing: 8) {
-                            Image(systemName: "gearshape.2.fill").foregroundStyle(f.running ? Color.green : Color.secondary).frame(width: 18)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(f.name).lineLimit(2)
-                                Text(m.youAreOwner ? "Yours, on another computer" : f.roleTitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 4)
-                            if !f.questions.isEmpty, f.can.contains(.answer) { NeedsBadge(count: f.questions.count) }
-                        }
-                        .padding(.leading, 22)
-                        .tag(AppModel.remoteTag + link.id + "/" + f.id)
-                    }
-                }
-            }
-        } header: {
-            HStack {
-                Text("Other Mindmills")
-                Spacer()
-                HeaderButton(systemImage: "plus", help: "Connect to someone else's Mindmill") { connecting = true }
-            }
-        }
-        .sheet(isPresented: $connecting) { ConnectMindmillSheet() }
-    }
-
-    private func subtitle(_ link: MindmillLink, _ m: RemoteMindmill?) -> String {
-        let owner = m?.displayOwner ?? link.owner
-        let who = owner.isEmpty ? "" : owner + " · "
-        guard let m else { return who + "Nearby" }
-        switch m.state {
-        case .admitted: return who + (m.factories.isEmpty ? "Shares nothing with you" : "\(m.factories.count) shared")
-        case .idle: return who + (model.links.isSaved(link.id) ? "Not connected" : "Nearby")
-        default: return who + m.state.title
-        }
     }
 }
 
@@ -261,7 +200,7 @@ private struct RemoteOwnerHeader: View {
                 if model.links.isSaved(m.link.id) {
                     Button("Forget") {
                         model.links.forget(m.link.id)
-                        model.buildSelection = nil
+                        model.selectMindmill(nil)
                     }
                 }
             }
@@ -622,6 +561,79 @@ struct FactoryCouplingLine: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Build's sidebar on another Mindmill
+
+/// Build's sidebar while another Mindmill is chosen: the Mindmill itself, then the factories it shares with me from
+/// the chosen project.
+struct RemoteBuildSidebar: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+
+    var body: some View {
+        let m = model.links.mindmills[id]
+        let link = m?.link ?? model.links.all.first { $0.id == id }
+        let shared = m?.factories ?? []
+        let factories = shared.filter { f in model.remoteScope.map { s in f.scopes.contains { $0.id == s } } ?? true }
+        VStack(spacing: 0) {
+            List(selection: Binding(get: { model.buildSelection }, set: { model.buildSelection = $0 ?? AppModel.remoteTag + id })) {
+                HStack(spacing: 8) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(link?.name ?? model.selectedMindmillName).font(.body.weight(.medium)).lineLimit(2)
+                        Text(subtitle(link, m)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    LinkDot(state: m?.state)
+                }
+                .padding(.vertical, 2)
+                .tag(AppModel.remoteTag + id)
+                if m?.state == .admitted {
+                    Section("Shared Factories") {
+                        if factories.isEmpty {
+                            Text(shared.isEmpty ? "Nothing shared with you yet." : "None of them works in this project.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(factories) { f in
+                            HStack(spacing: 8) {
+                                Image(systemName: "gearshape.2.fill").foregroundStyle(f.running ? Color.green : Color.secondary).frame(width: 18)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(f.name).lineLimit(2)
+                                    Text(m?.youAreOwner == true ? "Yours, on another computer" : f.roleTitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                if !f.questions.isEmpty, f.can.contains(.answer) { NeedsBadge(count: f.questions.count) }
+                            }
+                            .tag(AppModel.remoteTag + id + "/" + f.id)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            Divider()
+            HStack {
+                Button { model.selectMindmill(nil) } label: {
+                    Label("Back to This Mac", systemImage: "desktopcomputer")
+                }
+                Spacer()
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func subtitle(_ link: MindmillLink?, _ m: RemoteMindmill?) -> String {
+        let owner = m?.displayOwner ?? link?.owner ?? ""
+        let who = owner.isEmpty ? "" : owner + " · "
+        guard let m else { return who + "Nearby" }
+        switch m.state {
+        case .admitted: return who + (m.factories.isEmpty ? "Shares nothing with you" : "\(m.factories.count) shared")
+        case .idle: return who + (model.links.isSaved(m.link.id) ? "Not connected" : "Nearby")
+        default: return who + m.state.title
         }
     }
 }

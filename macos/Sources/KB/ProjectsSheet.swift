@@ -29,6 +29,8 @@ struct ProjectsSheet: View {
         case current
         case new
         case project(String, addLocation: Bool)
+        /// The project group with a new scope, for one that shows several projects.
+        case newScope(String)
     }
 
     @Environment(AppModel.self) private var model
@@ -69,12 +71,12 @@ struct ProjectsSheet: View {
     private var projectList: some View {
         VStack(spacing: 0) {
             List(selection: $selection) {
-                Section("Projects") {
+                Section("Products") {
                     ForEach(order, id: \.self) { key in
                         if let d = drafts[key] {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
-                                    Text(d.title.isEmpty ? "New project" : d.title)
+                                    Text(d.title.isEmpty ? "New product" : d.title)
                                         .font(.body.weight(.medium))
                                         .foregroundStyle(d.title.isEmpty ? .secondary : .primary)
                                     if drafts[key] != originals[key] {
@@ -94,7 +96,7 @@ struct ProjectsSheet: View {
             Button {
                 addProject()
             } label: {
-                Label("New Project", systemImage: "plus")
+                Label("New Product", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -106,7 +108,7 @@ struct ProjectsSheet: View {
     private func summary(_ d: ProjectDraft) -> String {
         let l = d.locations.count
         let s = d.scopes.count
-        return "\(l) location\(l == 1 ? "" : "s") · \(s) scope\(s == 1 ? "" : "s")"
+        return "\(l) project\(l == 1 ? "" : "s") · \(s) scope\(s == 1 ? "" : "s")"
     }
 
     @ViewBuilder
@@ -122,9 +124,9 @@ struct ProjectsSheet: View {
                     .id(key)
             }
         } else {
-            ListEmptyState(title: "Projects", systemImage: "square.stack.3d.up",
-                           message: "A project, such as Acme App, has locations (the folders its code is in) and scopes: one project-wide, and one per app or part, such as Android or iOS.") {
-                Button("New Project") { addProject() }
+            ListEmptyState(title: "Products", systemImage: "square.stack.3d.up",
+                           message: "A product, such as Acme App, holds projects (the folders its code is in, each with a scope of its own) and scopes that show several projects together, such as Mobile for Android and iOS.") {
+                Button("New Product") { addProject() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -204,6 +206,9 @@ struct ProjectsSheet: View {
                     for url in urls { drafts[id]?.addLocation(path: url.path, name: ProjectEditor.name(for: url), withScope: true) }
                 }
             }
+        case .newScope(let id):
+            selection = drafts[id] != nil ? id : order.first
+            if let id = selection { drafts[id]?.addScope() }
         case .current:
             selection = model.selectedGroup?.id ?? order.first
             if order.isEmpty { addProject() }
@@ -251,7 +256,6 @@ struct ProjectEditor: View {
     @Binding var draft: ProjectDraft
     let registry: Registry
     @Binding var scanAfter: Bool
-    @State private var scopePerLocation = true
 
     static func name(for url: URL) -> String {
         let n = url.lastPathComponent
@@ -285,12 +289,12 @@ struct ProjectEditor: View {
             if draft.isNew {
                 TextField("Id", text: Binding(get: { draft.newID }, set: { draft.setID($0) }), prompt: Text("made from the name"))
                     .font(.body.monospaced())
-                    .help("The project's id in the knowledge base. It can't change later.")
+                    .help("The product's id in the knowledge base. It can't change later.")
             } else {
                 LabeledContent("Id") { Text(draft.id).font(.body.monospaced()).textSelection(.enabled) }
             }
         } header: {
-            Text(draft.isNew ? "New project" : "Project")
+            Text(draft.isNew ? "New product" : "Product")
         }
     }
 
@@ -299,7 +303,7 @@ struct ProjectEditor: View {
     private var locationsSection: some View {
         Section {
             if draft.locations.isEmpty {
-                Text(draft.isNew ? "Choose at least one folder the project's code is in." : "No locations yet.")
+                Text(draft.isNew ? "Choose at least one folder with code. Each becomes a project." : "No projects yet.")
                     .foregroundStyle(.secondary)
             }
             ForEach(draft.locations) { loc in
@@ -315,19 +319,17 @@ struct ProjectEditor: View {
             }
             ChipRow(spacing: 10) {
                 Button {
-                    for url in model.chooseFolders(message: "Choose the folders \(draft.title.isEmpty ? "the project" : draft.title)'s code is in", multiple: true) {
-                        draft.addLocation(path: url.path, name: Self.name(for: url), withScope: scopePerLocation)
+                    for url in model.chooseFolders(message: "Choose the folders \(draft.title.isEmpty ? "the product" : draft.title)'s code is in", multiple: true) {
+                        draft.addLocation(path: url.path, name: Self.name(for: url), withScope: true)
                     }
                 } label: {
-                    Label(draft.locations.isEmpty ? "Choose Folders…" : "Add Location…", systemImage: "folder.badge.plus")
+                    Label(draft.locations.isEmpty ? "Choose Folders…" : "Add Project…", systemImage: "folder.badge.plus")
                 }
-                Toggle("Give each new location its own scope", isOn: $scopePerLocation)
-                    .toggleStyle(.checkbox)
             }
         } header: {
-            Text("Locations")
+            Text("Projects")
         } footer: {
-            Text("The folders on this Mac the project's code is in, usually its repositories. A session started in a location works in the scopes that work there, and a location's knowledgebase/ folder shows in Mindmill right away.")
+            Text("The folders on this Mac the code is in, usually one repository each. Each is a project with a scope of its own, to see only that project. A session started in a folder works in the scopes that work there, and a folder's knowledgebase/ shows in Mindmill right away.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -336,7 +338,8 @@ struct ProjectEditor: View {
 
     @ViewBuilder
     private var scopesSection: some View {
-        ForEach(draft.scopes) { s in
+        // All first, then each project's own scope, then the scopes that show several.
+        ForEach(draft.scopes.filter(\.wide) + draft.scopes.filter { !$0.wide && $0.includes.isEmpty } + draft.scopes.filter { !$0.wide && !$0.includes.isEmpty }) { s in
             ScopeEditor(scope: Binding(get: { draft.scopes.first { $0.id == s.id } ?? s },
                                        set: { new in if let i = draft.scopes.firstIndex(where: { $0.id == s.id }) { draft.scopes[i] = new } }),
                         draft: $draft, registry: registry, entries: entries(of: s))
@@ -345,10 +348,10 @@ struct ProjectEditor: View {
             Button {
                 draft.addScope()
             } label: {
-                Label("Add Scope", systemImage: "plus")
+                Label("Add Scope of Several Projects", systemImage: "plus")
             }
         } footer: {
-            Text("Scopes divide the project's knowledge and work: one project-wide scope that shows everything, and one per app or part, such as Android, iOS or a Mobile scope working on both.")
+            Text("A scope shows what you see and work on. Every project has its own, and the project-wide one shows all of them. Add a scope to see several projects together, such as Mobile for Android and iOS, and pick them under Also shows.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -437,11 +440,11 @@ private struct ScopeEditor: View {
                     .help("The scope's folder id. It can't change later.")
             }
             if scope.wide {
-                LabeledContent("Works in", value: "Everything in \(draft.title.isEmpty ? "the project" : draft.title)")
+                LabeledContent("Works in", value: "Every project in \(draft.title.isEmpty ? "the product" : draft.title)")
             } else {
                 LabeledContent("Works in") {
                     if draft.locations.isEmpty {
-                        Text("Add a location first").foregroundStyle(.secondary)
+                        Text("Add a project first").foregroundStyle(.secondary)
                     } else {
                         ChipRow(spacing: 6) {
                             ForEach(draft.locations) { loc in
@@ -508,6 +511,7 @@ private struct ScopeEditor: View {
             HStack(spacing: 6) {
                 Text(scope.title.isEmpty ? "New scope" : scope.title)
                 if scope.wide { Chip(text: "Project-wide", color: .accentColor) }
+                else if !scope.includes.isEmpty { Chip(text: "Several projects", color: .purple) }
                 if scope.existing == nil { Chip(text: "New", color: .green) }
                 Spacer()
                 if let id = scope.existing { Text(id).font(.caption.monospaced()).foregroundStyle(.secondary) }

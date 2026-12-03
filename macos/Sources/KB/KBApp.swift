@@ -258,14 +258,16 @@ struct KBCommands: Commands {
             Button("Strategies…") { model.strategiesSheet = StrategiesSheetRequest() }
             Button("Projects and Scopes…") { model.scopesSheet = true }
                 .keyboardShortcut("s", modifiers: [.command, .option])
-            Button("New Project…") { model.addProjectRequest = AddProjectRequest() }
+            Button("New Project…") { model.newProject() }
+            Button("New Scope…") { model.newScope() }
+                .disabled(model.index.groups.isEmpty)
             Menu("Switch Project") {
-                ForEach(Array(model.index.groups.prefix(9).enumerated()), id: \.element.id) { n, g in
-                    Button(g.title) { model.selectGroup(g.id) }
+                ForEach(Array(ScopeChoices(model.index).ordered.prefix(9).enumerated()), id: \.element) { n, id in
+                    Button(model.scopeChoiceTitle(id)) { model.selectMindmill(nil); model.selectProject(id) }
                         .keyboardShortcut(KeyEquivalent(Character("\(n + 1)")), modifiers: [.command, .control])
                 }
             }
-            .disabled(model.index.groups.isEmpty)
+            .disabled(model.index.projects.isEmpty)
             Button("Sync") { model.syncEverything() }
                 .keyboardShortcut("r")
             Button("Auto-Tag Everything") { model.autoTagEverything() }
