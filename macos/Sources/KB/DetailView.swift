@@ -134,7 +134,7 @@ struct EntryDetailView: View {
                     .padding(.vertical, 10)
             } else {
                 // One scroll for the whole entry: the header and the body move together.
-                let renderer = MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter, diagramLinks: true)
+                let renderer = MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter, diagramLinks: true, zoomLinks: true)
                 let trimmed = doc.body.trimmingCharacters(in: .whitespacesAndNewlines)
                 let html = trimmed.isEmpty ? "<p class=\"empty\">No content yet. Press ⌘E to edit.</p>" : renderer.render(doc.body)
                 ScrollView(.vertical) {
@@ -169,7 +169,9 @@ struct EntryDetailView: View {
                             html: MarkdownRenderer.page(body: html, accentHex: NSColor.controlAccentColor.hexString),
                             baseURL: doc.url.deletingLastPathComponent(),
                             onLink: { url in
-                                if url.hasPrefix("kb://diagram"), let i = URLComponents(string: url)?.queryItems?.first(where: { $0.name == "index" })?.value.flatMap(Int.init) {
+                                if let i = MarkdownRenderer.zoomIndex(url) {
+                                    model.openDiagram(in: doc.body, index: i, title: doc.title)
+                                } else if url.hasPrefix("kb://diagram"), let i = URLComponents(string: url)?.queryItems?.first(where: { $0.name == "index" })?.value.flatMap(Int.init) {
                                     model.editEntryDiagram(doc.id, index: i)
                                 } else {
                                     model.openLink(url)

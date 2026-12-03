@@ -100,6 +100,8 @@ final class AppModel {
     var backlogBatchRequest: BacklogBatchRequest?
     var newPBIRequest: NewPBIRequest?
     var captureRequests: [String: WebCaptureRequest] = [:]
+    /// Diagrams open in their own zoomable window, by window id.
+    var zoomedDiagrams: [String: ZoomedDiagram] = [:]
     var projectSettingsRequest: ProjectSettingsRequest?
     var newMeetingRequest: NewMeetingRequest?
     var morning: ClaudeChat {

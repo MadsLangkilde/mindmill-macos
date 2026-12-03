@@ -270,7 +270,7 @@ struct ProjectDocDetail: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
             } else {
-                let html = MarkdownRenderer(diagramLinks: true).render(content)
+                let html = MarkdownRenderer(diagramLinks: true, zoomLinks: true).render(content)
                 ScrollView(.vertical) {
                     MarkdownWebView(html: MarkdownRenderer.page(body: html, accentHex: NSColor.controlAccentColor.hexString),
                                     baseURL: URL(fileURLWithPath: doc.repoFile).deletingLastPathComponent(),
@@ -350,6 +350,10 @@ struct ProjectDocDetail: View {
     }
 
     private func link(_ url: String) {
+        if let i = MarkdownRenderer.zoomIndex(url) {
+            model.openDiagram(in: content, index: i, title: doc.title)
+            return
+        }
         guard url.hasPrefix("kb://diagram"), let index = URLComponents(string: url)?.queryItems?.first(where: { $0.name == "index" })?.value.flatMap(Int.init) else {
             model.openLink(url)
             return

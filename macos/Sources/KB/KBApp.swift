@@ -150,6 +150,14 @@ struct KBApp: App {
         .defaultSize(width: 1100, height: 820)
         .commandsRemoved()
 
+        WindowGroup("Diagram", id: "diagram", for: String.self) { $id in
+            DiagramWindow(windowID: id ?? "")
+                .environment(model)
+                .frame(minWidth: 420, minHeight: 320)
+        }
+        .defaultSize(width: 1100, height: 800)
+        .commandsRemoved()
+
         Window("Ask", id: "ask") {
             AskWindow()
                 .linkChoices()

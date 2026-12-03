@@ -154,12 +154,16 @@ struct DiagramDetail: View {
                             Text(d.kind).foregroundStyle(.secondary)
                         }
                         ChipRow(spacing: 6) {
+                            Button("Open Larger") { model.openDiagram(title: d.title, source: d.source) }
+                                .help("Open it in its own window to zoom and move around")
                             Button("Edit Diagram…") { model.editDiagram(d, scope: scope) }
                             Button(isDoc(d) ? "Open Doc" : "Open Note") { open(d) }
                         }
                     }
-                    MarkdownWebView(html: MarkdownRenderer.page(body: MarkdownRenderer().render("```mermaid\n\(d.source)\n```")),
-                                    baseURL: nil, onLink: { _ in }, contentHeight: $height)
+                    MarkdownWebView(html: MarkdownRenderer.page(body: MarkdownRenderer(zoomLinks: true).render("```mermaid\n\(d.source)\n```")),
+                                    baseURL: nil, onLink: { url in
+                                        if MarkdownRenderer.zoomIndex(url) != nil { model.openDiagram(title: d.title, source: d.source) }
+                                    }, contentHeight: $height)
                         .frame(height: max(height, 120))
                 }
                 .padding(20)

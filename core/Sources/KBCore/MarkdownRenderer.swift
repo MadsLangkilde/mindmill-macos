@@ -8,11 +8,20 @@ public struct MarkdownRenderer {
     public var linkRewriter: ((String) -> String?)?
     /// Puts an "Edit diagram" link (`kb://diagram?index=<n>`) under each Mermaid diagram.
     public var diagramLinks = false
+    /// Makes each Mermaid diagram a link (`kb://zoom?index=<n>`) to open it large and zoom, with an "Open larger" link.
+    public var zoomLinks = false
     private let diagramCount = DiagramCounter()
 
-    public init(linkRewriter: ((String) -> String?)? = nil, diagramLinks: Bool = false) {
+    public init(linkRewriter: ((String) -> String?)? = nil, diagramLinks: Bool = false, zoomLinks: Bool = false) {
         self.linkRewriter = linkRewriter
         self.diagramLinks = diagramLinks
+        self.zoomLinks = zoomLinks
+    }
+
+    /// The diagram index in a `kb://zoom?index=<n>` link, or nil when it isn't one.
+    public static func zoomIndex(_ url: String) -> Int? {
+        guard url.hasPrefix("kb://zoom") else { return nil }
+        return URLComponents(string: url)?.queryItems?.first { $0.name == "index" }?.value.flatMap(Int.init)
     }
 
     /// Rewrites entry ids (`project/section/stem`, `project/overview`) to `kb://open?id=…` links.
@@ -49,8 +58,13 @@ public struct MarkdownRenderer {
                 if fence.language.lowercased() == "mermaid" {
                     let n = diagramCount.n
                     diagramCount.n += 1
-                    let edit = diagramLinks ? "<a class=\"diagram-edit\" href=\"kb://diagram?index=\(n)\">Edit diagram</a>" : ""
-                    out.append("<div class=\"diagram\"><pre class=\"mermaid\">\(escape(code.joined(separator: "\n")))</pre>\(edit)</div>")
+                    var links: [String] = []
+                    if zoomLinks { links.append("<a href=\"kb://zoom?index=\(n)\">Open larger</a>") }
+                    if diagramLinks { links.append("<a href=\"kb://diagram?index=\(n)\">Edit diagram</a>") }
+                    let below = links.isEmpty ? "" : "<div class=\"diagram-edit\">\(links.joined(separator: " · "))</div>"
+                    let pre = "<pre class=\"mermaid\">\(escape(code.joined(separator: "\n")))</pre>"
+                    let drawn = zoomLinks ? "<a class=\"diagram-zoom\" href=\"kb://zoom?index=\(n)\" title=\"Open larger\">\(pre)</a>" : pre
+                    out.append("<div class=\"diagram\">\(drawn)\(below)</div>")
                     continue
                 }
                 let cls = fence.language.isEmpty ? "" : " class=\"language-\(escape(fence.language))\""
@@ -639,6 +653,7 @@ public struct MarkdownRenderer {
         .diagram { margin: .8em 0; }
         pre.mermaid { background: none; padding: 4px 0; text-align: center; font-size: 12px; }
         .diagram-edit { display: block; text-align: right; font-size: 12px; }
+        a.diagram-zoom { display: block; color: inherit; cursor: zoom-in; } a.diagram-zoom:hover { text-decoration: none; }
         </style></head>
         <body>
         \(body)
