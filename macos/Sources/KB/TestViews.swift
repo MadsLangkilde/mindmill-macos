@@ -257,6 +257,10 @@ private struct TargetCard: View {
                         .buttonStyle(.borderless)
                 }
             }
+            if let latest = model.testing.deliveries.first(where: { $0.scope == scope && $0.target == target.id }) {
+                Divider()
+                DeliveryRow(delivery: latest, heading: "Last build")
+            }
             if let link = model.testing.deliveries.first(where: { $0.target == target.id && $0.kind == .iosLink && $0.url != nil })?.url {
                 InstallLinkView(link: link)
             }
@@ -493,7 +497,7 @@ private struct TargetOptions: View {
             Text("\(target.repo)\(target.path.isEmpty ? "" : "/" + target.path)").font(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let log = model.testing.logs[target.id], !log.isEmpty {
-                DisclosureGroup("Last run") {
+                FoldingDisclosure("Last run") {
                     ScrollView { Text(String(log.suffix(8000))).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                         .frame(maxHeight: 220)
                 }
@@ -531,46 +535,73 @@ private struct DeliverWhenRow: View {
     }
 }
 
+/// The builds before each target's last one, which its card shows.
 private struct RecentDeliveries: View {
     @Environment(AppModel.self) private var model
     let scope: String
 
     var body: some View {
-        let list = model.testing.deliveries.filter { $0.scope == scope }.prefix(8)
+        let mine = model.testing.deliveries.filter { $0.scope == scope }
+        let latest = Set(model.testing.store[scope].targets.compactMap { t in mine.first { $0.target == t.id }?.id })
+        let list = mine.filter { !latest.contains($0.id) }.prefix(8)
         if !list.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Recent deliveries").font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Earlier builds").font(.headline)
                 ForEach(Array(list)) { DeliveryRow(delivery: $0) }
             }
         }
     }
 }
 
+/// One build: how it went and why it failed, its log, and having a session fix it, which then builds it again.
 private struct DeliveryRow: View {
     @Environment(AppModel.self) private var model
     let delivery: TestDelivery
+    var heading: String?
     @State private var log: String?
+    @State private var asking = false
+    @State private var note = ""
 
     var body: some View {
         let d = delivery
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: d.state == .failed ? "xmark.circle" : d.state == .building ? "hammer" : "checkmark.circle")
-                    .foregroundStyle(d.state == .failed ? Color.orange : Color.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(d.title) · \(d.label())").font(.callout)
-                    if let m = d.message { Text(m).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                if d.state == .building {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: d.wentWrong ? "xmark.circle" : "checkmark.circle")
+                        .foregroundStyle(d.wentWrong ? Color.orange : Color.secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let heading { Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                    Text("\(d.title) · \(d.label())").font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if d.state == .building, heading == nil {
+                        Text(model.testing.working[d.target] ?? "Building…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let m = d.message {
+                        Text(m).font(.caption).foregroundStyle(d.wentWrong ? Color.primary : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    if let fixes = d.fixes, let old = model.testing.deliveries.first(where: { $0.id == fixes }) {
+                        Text("The fixed version of " + (old.number.map { "build \($0)" } ?? "the build before"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let fix = d.fix { FixStatusRow(fix: fix) }
+            ChipRow(spacing: 8) {
+                if d.wentWrong, d.fix?.pending != true, !asking {
+                    Button { asking = true } label: { Label("Fix It", systemImage: "wrench.and.screwdriver") }
+                        .help("Have a session fix it; Mindmill then builds and delivers it again")
+                }
                 if d.state != .building, model.testing.log(d.id) != nil {
-                    Button(log == nil ? "Show Log" : "Hide Log") {
-                        log = log == nil ? model.testing.log(d.id) : nil
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .fixedSize()
+                    Button(log == nil ? "Show Log" : "Hide Log") { log = log == nil ? model.testing.log(d.id) : nil }
+                        .buttonStyle(.borderless)
                 }
             }
+            .controlSize(.small)
+            if asking { fixComposer(d) }
             if let log {
                 ScrollView {
                     Text(String(log.suffix(20000))).font(.caption.monospaced()).textSelection(.enabled)
@@ -589,6 +620,77 @@ private struct DeliveryRow: View {
                 .controlSize(.small)
                 .buttonStyle(.borderless)
             }
+        }
+    }
+
+    /// What to tell the session, and whether its own session goes on or a new one starts.
+    @ViewBuilder private func fixComposer(_ d: TestDelivery) -> some View {
+        let own = d.session.flatMap { model.session($0) }.flatMap { $0.space == .build ? $0 : nil }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(own.map { "“\(SessionTitle.split($0.title).text)” is asked to fix it, with the build's log. When it's done, Mindmill builds it again and delivers it." }
+                 ?? "A new Build session is asked to fix it, with the build's log. When it's done, Mindmill builds it again and delivers it.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Anything to add (optional)", text: $note, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+            ChipRow(spacing: 8) {
+                Button("Fix It") { fix(d, newSession: false) }.buttonStyle(.borderedProminent)
+                if own != nil { Button("Fix in a New Session") { fix(d, newSession: true) } }
+                Button("Cancel") { asking = false; note = "" }.buttonStyle(.borderless)
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func fix(_ d: TestDelivery, newSession: Bool) {
+        do {
+            let r = try model.engine.tests.fix(d.id, note: note, newSession: newSession, show: true)
+            model.notice = model.engine.tests.fixSpeech(r.session, continued: r.continued)
+            asking = false
+            note = ""
+        } catch {
+            model.notice = error.localizedDescription
+        }
+    }
+}
+
+/// How a session's fix of a build goes, with the way to its session.
+private struct FixStatusRow: View {
+    @Environment(AppModel.self) private var model
+    let fix: TestFix
+
+    var body: some View {
+        let (state, title) = model.engine.tests.fixStatus(fix)
+        let name = title.map { "“\($0)”" } ?? "The session"
+        AdaptiveCardLayout(spacing: 8, stackedSpacing: 6, minInfoWidth: 200) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                switch state {
+                case .working, .building: ProgressView().controlSize(.mini)
+                case .needsYou, .stopped, .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                case .fixed: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                Text(text(state, name)).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let s = model.session(fix.session) {
+                Button("Open Session") { model.engine.sessions.show(s) }.controlSize(.small).fixedSize()
+            }
+        }
+        .padding(8)
+        .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func text(_ state: TestFix.State, _ name: String) -> String {
+        let next = fix.next.flatMap { id in model.testing.deliveries.first { $0.id == id } }
+        switch state {
+        case .working: return "\(name) is fixing it. When it's done, Mindmill builds it again and delivers it."
+        case .needsYou: return "\(name) asks you something before it can finish. Answer it; the build follows."
+        case .stopped: return "\(name) stopped before it finished. Tell it to go on, and the build follows."
+        case .building: return "Building the fixed version…"
+        case .fixed: return "Fixed" + (next.map { ": \($0.label())" } ?? "") + "."
+        case .failed: return "The fixed version failed too" + (next.map { " (\($0.label()))" } ?? "") + "."
         }
     }
 }
@@ -657,6 +759,17 @@ struct TestHeaderButton: View {
                     }
                     .disabled(model.testing.working[t.id] != nil || !model.testTargetReady(t))
                 }
+                if let broken = model.testing.deliveries.first(where: { $0.session == session.id && $0.state != .building }),
+                   broken.wentWrong, broken.fix?.pending != true {
+                    Button("Fix the Failed Build") {
+                        do {
+                            let r = try model.engine.tests.fix(broken.id, show: true)
+                            model.notice = model.engine.tests.fixSpeech(r.session, continued: r.continued)
+                        } catch {
+                            model.notice = error.localizedDescription
+                        }
+                    }
+                }
                 Divider()
                 Button("Open Test…") {
                     model.testBuildFrom[scope] = session.id
@@ -689,7 +802,7 @@ struct BuildFromRow: View {
         AdaptiveCardLayout(spacing: 10, stackedSpacing: 6, minInfoWidth: 200) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Build from").font(.callout.weight(.medium))
-                Text("Sessions can work on their own version of the code. Pick whose version to build and test.")
+                Text("Build the project's own copy, or the version a Build session works on in a copy of its own.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -697,7 +810,7 @@ struct BuildFromRow: View {
                 if loading { ProgressView().controlSize(.small) }
                 Picker("Build from", selection: Binding(get: { model.testBuildFrom[scope] ?? "" },
                                                         set: { model.testBuildFrom[scope] = $0.isEmpty ? nil : $0 })) {
-                    Text("This Mac's version" + (local.map { " (\(Self.short($0, 30)))" } ?? "")).tag("")
+                    Text(Self.ownCopy + (local.map { " (\(Self.short($0, 30)))" } ?? "")).tag("")
                     ForEach(sessions, id: \.id) { s in
                         Text("“\(Self.short(SessionTitle.split(s.title).text, 40))”" + (s.branch.map { " (\(Self.short(Self.lastPart($0), 24)))" } ?? ""))
                             .tag(s.id)
@@ -716,10 +829,12 @@ struct BuildFromRow: View {
     /// The full title and branch of what's picked, since the menu shortens them.
     private var choiceHelp: String {
         guard let id = model.testBuildFrom[scope], let s = sessions.first(where: { $0.id == id }) else {
-            return "This Mac's version" + (local.map { ", on \($0)" } ?? "")
+            return Self.ownCopy + (local.map { ", on \($0)" } ?? "")
         }
         return "“\(SessionTitle.split(s.title).text)”" + (s.branch.map { ", on \($0)" } ?? "")
     }
+
+    static let ownCopy = "The project's own copy"
 
     static func short(_ s: String, _ limit: Int) -> String {
         s.count > limit ? String(s.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…" : s

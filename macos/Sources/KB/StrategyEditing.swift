@@ -24,7 +24,7 @@ struct StrategyDetails: View {
                 }
             }
             StrategyPicture(strategy: strategy)
-            DisclosureGroup(isExpanded: $showInstructions) {
+            FoldingDisclosure(isExpanded: $showInstructions) {
                 Text(strategy.message)
                     .font(.system(size: 11, design: .monospaced))
                     .textSelection(.enabled)

@@ -453,7 +453,7 @@ struct PullRequestDetailView: View {
         }
         ForEach(open) { ThreadCard(pr: pr.id, thread: $0) }
         if !closed.isEmpty {
-            DisclosureGroup(isExpanded: $showResolved) {
+            FoldingDisclosure(isExpanded: $showResolved) {
                 VStack(spacing: 10) { ForEach(closed) { ThreadCard(pr: pr.id, thread: $0) } }.padding(.top, 8)
             } label: {
                 Text("Resolved · \(closed.count)").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
@@ -661,7 +661,7 @@ struct PRCommentsSheet: View {
         }
         ForEach(all.filter(\.isOpen)) { ThreadCard(pr: pr.id, thread: $0) }
         if !closed.isEmpty {
-            DisclosureGroup(isExpanded: $showResolved) {
+            FoldingDisclosure(isExpanded: $showResolved) {
                 VStack(spacing: 10) { ForEach(closed) { ThreadCard(pr: pr.id, thread: $0) } }.padding(.top, 8)
             } label: {
                 Text("Resolved · \(closed.count)").font(.callout.weight(.semibold)).foregroundStyle(.secondary)

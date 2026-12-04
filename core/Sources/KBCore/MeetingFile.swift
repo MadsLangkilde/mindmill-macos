@@ -12,6 +12,8 @@ public enum MeetingSection: String, CaseIterable, Sendable {
     case transcript = "Transcript"
     /// What the transcript adds to the notes, as `### topic` parts the user keeps or leaves out at review.
     case transcriptSummary = "Transcript summary"
+    /// The notes Claude suggests after the meeting; they become `## Summary` only when the user accepts them.
+    case suggestedSummary = "Suggested summary"
     case summary = "Summary"
 
     var heading: String { "## \(rawValue)" }
@@ -479,6 +481,12 @@ public enum TranscriptSummary {
         public let title: String
         public let body: String
         public var markdown: String { title.isEmpty ? body : "### \(title)\n\n\(body)" }
+
+        public init(id: Int, title: String, body: String) {
+            self.id = id
+            self.title = title
+            self.body = body
+        }
     }
 
     public static func parts(_ md: String) -> [Part] {

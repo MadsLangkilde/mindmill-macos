@@ -214,8 +214,8 @@ and API, with Claude Code installed), the desktop methods above, and Build:
 - **Tracker and pull requests**: `tracker.items`, `backlog.list`, `workitem.get/update/search/tasks/implement`,
   `prs.list`, `pr.*`, `overview`.
 - **Scans**: `scans.list`, `scan.start/stop/apply`.
-- **Testing**: `test.status/download/installed/send`, `review.list/respond`, `preview.get`, `test.detect/check/
-  deliver/server.stop`, `test.delivery` and `review.card` events (with `platform`).
+- **Testing**: `test.status/download/installed/send/log/sources/fix`, `review.list/respond`, `preview.get`, `test.detect/check/
+  deliver/fix/server.stop`, `test.delivery` and `review.card` events (with `platform`).
 
 And the actions that need only the knowledge base, the `kb` CLI, Claude Code and the current scope: knowledge and
 entries (`entry.delete/move/tags/scopes/share`; `entry.ask` starts a Plan session about the entry), facts (list,

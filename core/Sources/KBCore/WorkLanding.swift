@@ -11,8 +11,12 @@ public struct WorkPR: Codable, Equatable, Sendable {
     public var base: String
     public var title: String
     public var workItems: [Int]
+    /// Its author's login, where the host says (GitHub); nil for the user's own lists (Azure DevOps).
+    public var author: String?
 
-    public init(number: Int, url: String = "", state: State, head: String = "", base: String = "", title: String = "", workItems: [Int] = []) {
+    public init(number: Int, url: String = "", state: State, head: String = "", base: String = "", title: String = "", workItems: [Int] = [],
+                author: String? = nil) {
+        self.author = author
         self.number = number
         self.url = url
         self.state = state
@@ -24,7 +28,7 @@ public struct WorkPR: Codable, Equatable, Sendable {
 
     public var isOpen: Bool { state == .open || state == .draft }
 
-    /// `gh pr list --json number,state,isDraft,headRefName,baseRefName,url,title`.
+    /// `gh pr list --json number,state,isDraft,headRefName,baseRefName,url,title,author`.
     public static func gitHub(_ json: String) -> [WorkPR] {
         guard case .array(let list)? = try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) else { return [] }
         return list.compactMap { o in
@@ -35,7 +39,8 @@ public struct WorkPR: Codable, Equatable, Sendable {
             default: o["isDraft"]?.bool == true ? .draft : .open
             }
             return WorkPR(number: n, url: o["url"]?.string ?? "", state: state, head: o["headRefName"]?.string ?? "",
-                          base: o["baseRefName"]?.string ?? "", title: o["title"]?.string ?? "")
+                          base: o["baseRefName"]?.string ?? "", title: o["title"]?.string ?? "",
+                          author: o["author"]?["login"]?.string.flatMap { $0.isEmpty ? nil : $0 })
         }
     }
 
@@ -48,9 +53,23 @@ public struct WorkPR: Codable, Equatable, Sendable {
                    title: p.title, workItems: p.workItems)
         }
         let closed = list.closed.map { c in
-            WorkPR(number: c.id, state: c.completed ? .merged : .closed, base: main, title: c.title, workItems: c.workItems)
+            WorkPR(number: c.id, state: c.completed ? .merged : .closed, head: c.source.map(branch) ?? "",
+                   base: c.target.map(branch) ?? main, title: c.title, workItems: c.workItems)
         }
         return open + closed
+    }
+
+    /// The user's own: no author known (the user's own lists), or the login the host knows the user by.
+    public func isMine(login: String?) -> Bool {
+        guard let author, let login, !login.isEmpty else { return true }
+        return author.caseInsensitiveCompare(login) == .orderedSame
+    }
+
+    /// A session's pull request seen before, when its branch no longer finds it: the same number, on the same branch
+    /// where the list says which.
+    public static func remembered(_ number: Int?, branch: String?, in all: [WorkPR]) -> WorkPR? {
+        guard let number else { return nil }
+        return all.first { $0.number == number && ($0.head.isEmpty || branch == nil || branch!.isEmpty || $0.head == branch) }
     }
 }
 

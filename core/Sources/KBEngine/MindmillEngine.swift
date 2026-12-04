@@ -367,6 +367,7 @@ public final class MindmillEngine {
     /// Watches the knowledge base folder and every repository's `knowledgebase/` folder that exists.
     public func startWatching() {
         placeSkills()
+        sessions.startWatchingPRs()
         watcher?.stop()
         watcher = nil
         teamWatchers.forEach { $0.stop() }

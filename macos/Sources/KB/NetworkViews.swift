@@ -117,7 +117,7 @@ struct NetworkSettingsView: View {
                 defaultRow("Everyone who may connect", who: .everyone)
                 defaultRow("People you trust", who: .trusted,
                            help: "People you allowed, who came with an invite, or who are on one of your projects' team lists")
-                DisclosureGroup("Editors may change") {
+                FoldingDisclosure("Editors may change") {
                     EditableKeys(keys: Binding(get: { s.editable }, set: { v in update { $0.editable = v } }))
                 }
             } header: {

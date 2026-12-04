@@ -40,6 +40,11 @@ public final class WorkSession: Identifiable {
     public var pendingSetup: String?
     /// A message the user took back after Claude had read it; the next message says so.
     public var withdrawn: String?
+    /// Whether the user keeps it: nil is saved.
+    public var keeping: SessionKeeping?
+    /// Goes in front of the next message: the user went incognito, or saved it after all.
+    public var keepingNote: String?
+    public var isIncognito: Bool { keeping == .incognito }
     /// When the current state began, for "working 3m" in the overview.
     public var stateSince = Date()
     @ObservationIgnored public var createdItemsCache: (count: Int, ids: [Int]) = (-1, [])
@@ -50,6 +55,8 @@ public final class WorkSession: Identifiable {
     public var held = false
     /// A usage limit stopped its work: it carries on by itself once the limit resets.
     public var limitStopped = false
+    /// What became of its pull request once it was merged or closed; its line stays in the conversation.
+    public var prOutcome: PROutcome?
     /// The reply that ended with a bare question the engine already asked the session to put as options.
     @ObservationIgnored var openQuestionAsked: UUID?
 
@@ -74,20 +81,31 @@ public final class WorkSession: Identifiable {
         brief = record.brief
         folders = record.folders ?? []
         limitStopped = record.limitStopped ?? false
+        keeping = record.keeping
         chat.showsTools = true
         chat.items = record.messages.map {
             ClaudeChat.Item(role: ClaudeChat.Role(rawValue: $0.role) ?? .status, text: $0.text, attachments: $0.attachments ?? [], at: $0.at)
         }
+        prOutcome = record.prOutcome
+        if let o = prOutcome {
+            chat.items.insert(.init(role: .status, text: o.text, at: o.at), at: PROutcome.insertionIndex(chat.items.map(\.at), at: o.at))
+        }
     }
 
     public var record: SessionRecord {
+        var r = baseRecord
+        r.prOutcome = prOutcome
+        return r
+    }
+
+    private var baseRecord: SessionRecord {
         SessionRecord(id: id, title: title, project: project, claudeSessionID: claudeSessionID,
                       workingDirectory: workingDirectory.path, created: created, updated: updated, extraTools: extraTools,
                       messages: chat.items.filter { $0.role != .status }.map { .init(role: $0.role.rawValue, text: $0.text, attachments: $0.attachments.isEmpty ? nil : $0.attachments, at: $0.at) },
                       role: role, parentID: parentID, strategy: strategy, model: model, about: about,
                       strategyOffered: strategyOffered, space: space, archived: archived,
                       researchOffered: researchOffered ? true : nil, brief: brief,
-                      folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil)
+                      folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping)
     }
 
     /// The last assistant message, when the conversation is waiting on the user.

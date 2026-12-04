@@ -469,6 +469,12 @@ public enum ActionCatalog {
                 ActionParam("target", "The target's id from test.status", required: true), scope,
                 ActionParam("session", "The Build session whose work it is, so the delivery and its review card name it"),
             ]),
+            ActionSpec("test.fix", "Have a session fix a test build that failed or wouldn't install; when it's done, the build is made and delivered again.",
+                       risk: .write, params: [
+                ActionParam("delivery", "The build's id from test.status; leave out for the project's latest"), scope,
+                ActionParam("text", "What's wrong, in the user's words"),
+                ActionParam("new", .boolean, "true starts a new session instead of asking the build's own session"),
+            ]),
             ActionSpec("test.server.stop", "Stop a running dev server.", risk: .destructive,
                        params: [ActionParam("id", "The server's id", required: true)], confirm: "Stop that server?"),
         ]),

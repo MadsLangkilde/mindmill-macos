@@ -1843,6 +1843,19 @@ class MoveTest(KbTestCase):
         self.assertEqual(kb.find_entry(self.root, fu).get("raised_in"), new)
         self.assertEqual(self.cli("lint").stdout.strip(), "ok")
 
+    def test_a_meetings_transcript_and_materials_go_with_it(self):
+        r = self.cli("new", "meeting", "--project", "shared", "--cross-project", "--title", "Sync").stdout.split()
+        meeting, path = r[0], Path(r[1])
+        files = path.with_name(path.stem + ".files")
+        files.mkdir()
+        (files / "transcript.md").write_text("- 10:01 **Room:** hello\n")
+        moved = self.cli("move", meeting, "--project", "app-a").stdout.split()
+        new_path = Path(moved[1])
+        self.assertFalse(files.exists())
+        self.assertIn("hello", (new_path.with_name(new_path.stem + ".files") / "transcript.md").read_text())
+        self.cli("delete", moved[0])
+        self.assertFalse(new_path.with_name(new_path.stem + ".files").exists())
+
 
 class ReminderEmailTest(KbTestCase):
     def test_reminders_add_dedupe_and_lifecycle(self):
@@ -2631,6 +2644,9 @@ class ClosedPRTest(unittest.TestCase):
         self.assertEqual(brief["id"], 7)
         self.assertEqual(brief["status"], "completed")
         self.assertEqual(brief["repo"], "app")
+        self.assertEqual((brief["source"], brief["target"]), ("", ""))
+        branches = kb.closed_pr_brief({**pr, "sourceRefName": "refs/heads/feature/x", "targetRefName": "refs/heads/main"}, now)
+        self.assertEqual((branches["source"], branches["target"]), ("refs/heads/feature/x", "refs/heads/main"))
         self.assertIsNone(kb.closed_pr_brief({**pr, "closedDate": "2026-11-01T09:00:00Z"}, now))
         self.assertIsNone(kb.closed_pr_brief({**pr, "status": "active"}, now))
         self.assertIsNone(kb.closed_pr_brief({**pr, "closedDate": ""}, now))

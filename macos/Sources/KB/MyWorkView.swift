@@ -100,7 +100,6 @@ struct MyWorkView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("My Work")
         .onAppear {
             model.refreshMyWork()

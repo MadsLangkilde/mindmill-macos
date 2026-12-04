@@ -93,23 +93,21 @@ struct EntryDetailView: View {
     @State private var bodyHeight: CGFloat = 200
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
             if let conflict = model.diskConflict {
                 ConflictBanner(conflict: conflict)
             }
+            if model.isEditing || doc.isDraft || doc.isDirty { SaveBar(doc: doc) }
             EntryActionBanner(doc: doc)
             ArtifactBanner(doc: doc)
             if model.isEditing {
-                ScrollView(.vertical) {
+                FittingScroll(maxHeight: 360) {
                     EntryHeader(doc: doc, isEditing: true)
                         .id(doc.id)
                         .padding(.horizontal, 24)
                         .padding(.top, 16)
                         .padding(.bottom, 12)
                 }
-                .frame(maxHeight: 360)
-                .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
                     Button {
@@ -135,8 +133,9 @@ struct EntryDetailView: View {
             } else {
                 // One scroll for the whole entry: the header and the body move together.
                 let renderer = MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter, diagramLinks: true, zoomLinks: true)
-                let trimmed = doc.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                let html = trimmed.isEmpty ? "<p class=\"empty\">No content yet. Press ⌘E to edit.</p>" : renderer.render(doc.body)
+                let shown = doc.id.section == .meetings ? MeetingBody.notes(doc.body) : doc.body
+                let trimmed = shown.trimmingCharacters(in: .whitespacesAndNewlines)
+                let html = trimmed.isEmpty ? "<p class=\"empty\">No content yet. Click Edit to write it.</p>" : renderer.render(shown)
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
                         EntryHeader(doc: doc, isEditing: false)
@@ -156,6 +155,11 @@ struct EntryDetailView: View {
                         }
                         if !doc.isNew, doc.id.section == .notes {
                             NotePanel(id: doc.id)
+                                .padding(.horizontal, 24)
+                                .padding(.bottom, 12)
+                        }
+                        if !doc.isNew, doc.id.section == .meetings {
+                            MeetingTranscriptPanel(doc: doc)
                                 .padding(.horizontal, 24)
                                 .padding(.bottom, 12)
                         }
@@ -185,24 +189,9 @@ struct EntryDetailView: View {
                 }
                 .onChange(of: doc.id) { _, _ in bodyHeight = 200 }
             }
-            if doc.isDraft || doc.isDirty { SaveBar(doc: doc) }
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if doc.isDirty {
-                    Button {
-                        model.save()
-                    } label: {
-                        Label("Save", systemImage: "square.and.arrow.down")
-                    }
-                    .help("Save (⌘S)")
-                }
-                Picker("Mode", selection: $model.isEditing) {
-                    Label("Preview", systemImage: "eye").tag(false)
-                    Label("Edit", systemImage: "pencil").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .help("Toggle edit mode (⌘E)")
                 if doc.status == .active && !doc.isNew {
                     Button {
                         model.requestSupersede()
@@ -337,6 +326,15 @@ struct EntryHeader: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                 }
+                Spacer(minLength: 8)
+                Button {
+                    model.isEditing = true
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+                .controlSize(.large)
+                .fixedSize()
+                .help("Edit the text and fields (⌘E)")
             }
             ChipRow(spacing: 12) {
                 Label(section.singularTitle, systemImage: "doc.text")

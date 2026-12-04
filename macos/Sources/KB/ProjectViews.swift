@@ -579,7 +579,7 @@ private struct FindingRow: View {
                     }
                 }
                 if !f.body.isEmpty || f.kind == .docs {
-                    DisclosureGroup(isExpanded: $expanded) {
+                    FoldingDisclosure(isExpanded: $expanded) {
                         Text(f.kind == .docs ? f.path : f.body)
                             .font(.callout)
                             .textSelection(.enabled)

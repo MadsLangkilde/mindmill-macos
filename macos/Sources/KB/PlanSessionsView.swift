@@ -409,6 +409,7 @@ struct PlanSessionRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 ChipRow(spacing: 5) {
+                    if session.isIncognito { Chip(text: "Incognito", color: .secondary, systemImage: "eye.slash") }
                     if state.needsUser {
                         StatusPill(status: state == .blocked ? .needsPermission : .needsInput, compact: true)
                     } else if state == .working {

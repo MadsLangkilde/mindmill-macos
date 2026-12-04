@@ -188,7 +188,7 @@ struct FactChangeCard: View {
                 if busy { ProgressView().controlSize(.small) }
             }
             if hasNewText {
-                DisclosureGroup(isExpanded: $showProposal) {
+                FoldingDisclosure(isExpanded: $showProposal) {
                     VStack(alignment: .leading, spacing: 4) {
                         if change.title != fact.title {
                             Text(change.title).font(.callout.weight(.semibold))

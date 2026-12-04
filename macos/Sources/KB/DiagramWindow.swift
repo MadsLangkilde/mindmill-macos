@@ -47,6 +47,7 @@ private struct DiagramWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        view.stopAutomaticInsets()
         view.allowsMagnification = false
         view.setValue(false, forKey: "drawsBackground")
         return view

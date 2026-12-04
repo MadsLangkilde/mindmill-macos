@@ -1033,7 +1033,7 @@ struct ProposedBacklogView: View {
                                  finding: findings[e.id])
                 }
                 if !covered.isEmpty {
-                    DisclosureGroup(isExpanded: model.fold("backlog.covered")) {
+                    FoldingDisclosure(isExpanded: model.fold("backlog.covered")) {
                         VStack(alignment: .leading, spacing: 14) {
                             ForEach(covered) { e in
                                 ProposedCard(entry: e, prefix: e.project == project.id ? prefix : model.tracker(for: e.project).titlePrefix,

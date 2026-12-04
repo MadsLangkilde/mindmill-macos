@@ -246,12 +246,12 @@ struct RelatedPBIsPanel: View {
                         Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
                         Text("PBIs and bugs").font(.headline)
                         if !items.isEmpty { Text("\(items.count)").foregroundStyle(.secondary) }
+                        if model.trackerLoading { ProgressView().controlSize(.mini) }
+                        Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if model.trackerLoading { ProgressView().controlSize(.mini) }
-                Spacer()
                 if id.section == .meetings {
                     Button("Suggest with \(Brain.name)") { model.suggestPBIs(for: id) }
                         .help("\(Brain.name) checks the backlog and Azure DevOps, then proposes what this meeting calls for")

@@ -81,6 +81,7 @@ public final class SessionHub {
     @ObservationIgnored var waitingNotified: Set<String> = []
     @ObservationIgnored var landingsChecked: Date?
     @ObservationIgnored var landingsRunning = false
+    @ObservationIgnored var prWatchTask: Task<Void, Never>?
     /// Where the sessions are saved; tests point it elsewhere.
     @ObservationIgnored public var storeURL = AppPaths.instanceFile("sessions.json")
     @ObservationIgnored public var crewDirectory: URL = CrewDir.url()
@@ -107,7 +108,7 @@ public final class SessionHub {
     }
 
     public func save() {
-        do { try SessionStore.save(list.filter { !$0.isEmptyDraft }.map(\.record), to: storeURL) } catch {
+        do { try SessionStore.save(list.filter { !$0.isEmptyDraft && SessionKeeping.persisted($0.keeping) }.map(\.record), to: storeURL) } catch {
             ClaudeChat.log("sessions: save failed: \(error.localizedDescription)")
         }
     }
@@ -156,6 +157,7 @@ public final class SessionHub {
                                                   workingDirectory: cwd.path, role: role, parentID: parentID,
                                                   model: model, about: aboutID, space: space))
         s.subject = subject
+        s.keeping = SessionKeeping.initial(role: s.role, parentID: s.parentID, shown: show, about: aboutID)
         wire(s)
         list.insert(s, at: 0)
         if show { self.show(s) }
@@ -206,6 +208,10 @@ public final class SessionHub {
         if let setup = s.pendingSetup {
             message = "\(setup)\n\n## The task\n\n\(message)"
             s.pendingSetup = nil
+        }
+        if let note = s.keepingNote {
+            message = "(\(note))\n\n\(message)"
+            s.keepingNote = nil
         }
         if let old = s.withdrawn {
             let quoted = old.count > 200 ? String(old.prefix(197)) + "…" : old
@@ -434,8 +440,24 @@ public final class SessionHub {
              in: s, display: "Reconnect tools")
     }
 
+    /// The user saves the session or goes incognito. Going incognito takes it out of the saved sessions at once; the
+    /// session hears of the change with the next message.
+    public func setKeeping(_ s: WorkSession, _ k: SessionKeeping) {
+        guard s.keeping != k else { return }
+        let was = s.keeping
+        s.keeping = k
+        if k == .incognito {
+            s.keepingNote = SessionKeeping.incognitoNote
+        } else if was == .incognito {
+            s.keepingNote = SessionKeeping.savedNote
+        }
+        save()
+        crewChanged()
+    }
+
     public func delete(_ s: WorkSession) {
         s.chat.stop()
+        if s.isIncognito { forgetTranscript(s) }
         for m in list where m.parentID == s.id {
             m.parentID = nil
             m.role = .solo
@@ -526,5 +548,19 @@ public final class SessionHub {
     /// The Plan session that created this work item, for "Planned in" on its Build session.
     public func planSession(creating item: Int) -> WorkSession? {
         planSessions.first { $0.createdItems.contains(item) }
+    }
+}
+
+extension SessionHub {
+    /// Removes what the AI's own tool kept of an incognito session (Claude Code's transcript of it), so nothing of
+    /// it stays on disk.
+    func forgetTranscript(_ s: WorkSession) {
+        guard let sid = s.claudeSessionID, !sid.isEmpty, !sid.contains("/") else { return }
+        let fm = FileManager.default
+        let projects = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        for dir in (try? fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? [] {
+            let file = dir.appendingPathComponent(sid + ".jsonl")
+            if fm.fileExists(atPath: file.path) { try? fm.removeItem(at: file) }
+        }
     }
 }

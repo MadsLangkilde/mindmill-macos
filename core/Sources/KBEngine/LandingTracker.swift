@@ -10,7 +10,18 @@ import Observation
 public final class LandingTracker {
     public struct Memory: Codable, Equatable, Sendable {
         public var branch: String
+        /// Empty when the branch had no commit of its own when it was seen.
         public var tip: String
+        /// The session's pull request, so it is still found once its branch is gone, and whether it was open.
+        public var pr: Int?
+        public var prOpen: Bool?
+
+        public init(branch: String, tip: String, pr: Int? = nil, prOpen: Bool? = nil) {
+            self.branch = branch
+            self.tip = tip
+            self.pr = pr
+            self.prOpen = prOpen
+        }
     }
 
     /// One session to look up.
@@ -27,13 +38,19 @@ public final class LandingTracker {
     public private(set) var bySession: [String: WorkLanding] = [:]
 
     @ObservationIgnored unowned let engine: MindmillEngine
+    /// The engine once a look has finished: it may be gone by then (a test's).
+    @ObservationIgnored private weak var owner: MindmillEngine?
     @ObservationIgnored var storeURL: URL
     @ObservationIgnored private var memory: [String: Memory]?
     /// When each repository was last fetched.
     @ObservationIgnored private var fetched: [String: Date] = [:]
+    /// The GitHub login of the user, to tell their own pull requests from others'; nil until looked up.
+    @ObservationIgnored public private(set) var gitHubLogin: String?
+    @ObservationIgnored private var gitHubLoginTried = false
 
     init(engine: MindmillEngine, storeURL: URL) {
         self.engine = engine
+        self.owner = engine
         self.storeURL = storeURL
     }
 
@@ -69,8 +86,15 @@ public final class LandingTracker {
                                   remembered: memory[$0.sessionID])
             }
             for (id, facts) in await repo.facts(tasks, prs: all, environment: env) {
-                if let b = facts.branch, let tip = facts.tip { memory[id] = Memory(branch: b, tip: tip) }
-                found[id] = WorkLanding.decide(facts)
+                let l = WorkLanding.decide(facts)
+                memory[id] = Self.remember(memory[id], facts: facts, landing: l)
+                found[id] = l
+            }
+            if !gitHubLoginTried, repo.prs.contains(where: { $0.author != nil }) {
+                gitHubLoginTried = true
+                let login = await TestShell.output("gh api user --jq .login", environment: env, timeout: 20)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                gitHubLogin = login?.isEmpty == false ? login : nil
             }
         }
         if memory != before {
@@ -81,8 +105,29 @@ public final class LandingTracker {
             }
         }
         for (k, v) in found where bySession[k] != v { bySession[k] = v }
+        owner?.sessions.notePROutcomes(found)
         return found
     }
+
+    /// What to remember of a session after a look: its branch's last own commit, and its pull request.
+    static func remember(_ old: Memory?, facts: WorkLanding.Facts, landing: WorkLanding) -> Memory? {
+        var m = old
+        if let b = facts.branch, let tip = facts.tip {
+            let same = m?.branch == b
+            m = Memory(branch: b, tip: tip, pr: same ? m?.pr : nil, prOpen: same ? m?.prOpen : nil)
+        }
+        if let pr = landing.pr {
+            m = Memory(branch: m?.branch ?? landing.branch ?? pr.head, tip: m?.tip ?? "", pr: pr.number, prOpen: pr.isOpen)
+        }
+        return m
+    }
+
+    /// The session's pull request was open when last seen: keep looking it up until it merges or closes, however
+    /// long the session has been quiet.
+    public func waitsOnPR(_ sessionID: String) -> Bool { remembered[sessionID]?.prOpen == true }
+
+    /// Whether the pull request is the user's own.
+    public func isMine(_ pr: WorkPR) -> Bool { pr.isMine(login: gitHubLogin) }
 
     /// The session's input, from what it said and the folders it reported.
     static func input(_ s: WorkSession, workItem: Int) -> Input {
@@ -111,7 +156,10 @@ extension SessionHub {
     var landingCandidates: [WorkSession] {
         let top = topLevelBuildSessions
         let shown = top + top.filter(\.isLead).flatMap { members(of: $0) }
+        let listed = Set(shown.map(\.id))
+        let waiting = buildSessions.filter { !listed.contains($0.id) && !isArchived($0) && engine.landings.waitsOnPR($0.id) }
         return shown.filter { $0.role != .overseer && ($0.editedFiles || !$0.folders.isEmpty || $0.about?.hasPrefix("wi:") == true) }
+            + waiting
     }
 
     /// Where each listed Build session's code is, at most every two minutes unless `force`.

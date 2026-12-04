@@ -131,6 +131,7 @@ struct SessionView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            KeepSessionBar(session: session)
             if finding { findBar }
             if session.space == .build { workBanner }
             if session.space == .build, session.role != .member, let pr = model.linkedPR(session), !pr.draft,
@@ -157,8 +158,10 @@ struct SessionView: View {
             if session.space == .build, session.testAskShown { TestAskCard(session: session) }
             if let s = session.subject { subjectChip(s) }
             if session.role != .overseer {
-                SuggestionCards(origins: model.engine.suggestionOrigins(session), title: "Suggested by this session", inset: 12)
-                    .frame(maxHeight: 260)
+                // Cut to a height without a scroll, the cards below the first few could not be reached.
+                FittingScroll(maxHeight: 260, minHeight: 60) {
+                    SuggestionCards(origins: model.engine.suggestionOrigins(session), title: "Suggested by this session", inset: 12)
+                }
             }
             SessionLiveBar(session: session)
             if !suggestions.isEmpty { suggestionList }
@@ -935,6 +938,7 @@ struct ToolSteps: View {
                     Image(systemName: "wrench.and.screwdriver").font(.caption)
                     Text(expanded ? "\(items.count) step\(items.count == 1 ? "" : "s")" : summary)
                         .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

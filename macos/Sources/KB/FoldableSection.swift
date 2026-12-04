@@ -69,3 +69,45 @@ struct HeaderButton: View {
         .help(help)
     }
 }
+
+/// Folds its content under a label, like a DisclosureGroup, but the whole label row folds and unfolds it; on the
+/// Mac a DisclosureGroup answers only to its arrow. Buttons inside the label keep their own clicks.
+struct FoldingDisclosure<Label: View, Content: View>: View {
+    private let isExpanded: Binding<Bool>?
+    @State private var own = false
+    private let content: Content
+    private let label: Label
+
+    init(isExpanded: Binding<Bool>? = nil, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+        self.isExpanded = isExpanded
+        self.content = content()
+        self.label = label()
+    }
+
+    var body: some View {
+        let open = isExpanded ?? $own
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                    .frame(width: 12)
+                label.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.snappy) { open.wrappedValue.toggle() } }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(open.wrappedValue ? "Folds it" : "Unfolds it")
+            if open.wrappedValue {
+                content.padding(.leading, 18)
+            }
+        }
+    }
+}
+
+extension FoldingDisclosure where Label == Text {
+    init(_ title: String, isExpanded: Binding<Bool>? = nil, @ViewBuilder content: () -> Content) {
+        self.init(isExpanded: isExpanded, content: content) { Text(title) }
+    }
+}

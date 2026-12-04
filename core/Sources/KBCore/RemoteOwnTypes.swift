@@ -19,6 +19,7 @@ public struct RemoteSession: Equatable, Sendable, Identifiable {
     public var lead: String?
     public var factoryName: String?
     public var waitsFor: String?
+    public var keeping: SessionKeeping?
 
     public var isBuild: Bool { space == "build" }
 
@@ -30,7 +31,8 @@ public struct RemoteSession: Equatable, Sendable, Identifiable {
             state: v["state"]?.string.flatMap(CrewSessionState.init(rawValue:)) ?? .stopped,
             busy: v["busy"]?.bool ?? false, updated: Date(timeIntervalSince1970: v["updated"]?.double ?? 0),
             count: v["count"]?.int ?? 0, needsYou: v["needsYou"]?.bool ?? false, archived: v["archived"]?.bool ?? false,
-            lead: v["lead"]?.string, factoryName: v["factory"]?["name"]?.string, waitsFor: v["waitsFor"]?.string)
+            lead: v["lead"]?.string, factoryName: v["factory"]?["name"]?.string, waitsFor: v["waitsFor"]?.string,
+            keeping: v["keeping"]?.string.flatMap(SessionKeeping.init(rawValue:)))
     }
 
     /// The sessions to list in a space, newest first, members under their lead and the overview session left out.

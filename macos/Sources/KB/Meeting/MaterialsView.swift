@@ -24,11 +24,12 @@ struct MeetingMaterialsView: View {
                             Text("Materials").font(.subheadline.weight(.semibold))
                             Text(c.materials.isEmpty ? "files and links for \(Brain.name)" : "\(c.materials.count)")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if !c.readingMaterials.isEmpty { ProgressView().controlSize(.mini) }
+                            Spacer(minLength: 0)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    if !c.readingMaterials.isEmpty { ProgressView().controlSize(.mini) }
                 }
                 HStack(spacing: 6) {
                     Button { addFiles() } label: { Label("Add Files…", systemImage: "doc.badge.plus").lineLimit(1).fixedSize() }

@@ -22,21 +22,49 @@ public enum XcodeSchemes {
         return named.min(by: { ($0.count, $0) < ($1.count, $1) }) ?? schemes.first
     }
 
-    /// The first error in an xcodebuild or Gradle log, in one line.
+    /// The first error in a build log (xcodebuild, Gradle with Kotlin or Java, TypeScript, the shell), in one line.
+    /// A compiler's or a test's own line beats Gradle's "Execution failed for task", which only names the task.
     public static func firstError(_ log: String) -> String? {
         let lines = log.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        func short(_ s: some StringProtocol) -> String { String(s.trimmingCharacters(in: .whitespaces).prefix(240)) }
+        var gradle: String?
         if let i = lines.firstIndex(of: "* What went wrong:"), i + 1 < lines.count, !lines[i + 1].isEmpty {
-            return String(lines[i + 1].prefix(240))
+            gradle = lines[i + 1]
+            if i + 2 < lines.count, lines[i + 2].hasPrefix("> ") {
+                let detail = lines[i + 2].dropFirst(2)
+                if !detail.hasPrefix("A failure occurred while executing"), !detail.contains("See log for more details"),
+                   !detail.contains("see the compiler error output") {
+                    gradle = gradle.map { ($0.hasSuffix(".") ? String($0.dropLast()) : $0) + ": " + detail }
+                }
+            }
         }
+        if let gradle, !gradle.hasPrefix("Execution failed for task") { return short(gradle) }
+        if let k = lines.first(where: { $0.hasPrefix("e: ") }) { return short(kotlinError(String(k.dropFirst(3)))) }
         func shellError(_ l: String) -> Bool { l.contains("command not found") || l.contains("no such file or directory: ") }
-        guard let line = lines.first(where: { $0.hasPrefix("error:") || $0.contains(": error:") || shellError($0) }) else { return nil }
-        if shellError(line) {
-            // `zsh:1: command not found: gradle` → `command not found: gradle`
-            let text = line.range(of: #"^(zsh|bash|sh)(:[0-9]+)?: "#, options: .regularExpression).map { String(line[$0.upperBound...]) } ?? line
-            return String(text.prefix(240))
+        let ts = #"error TS\d+: "#
+        if let line = lines.first(where: { $0.hasPrefix("error:") || $0.contains(": error:") || $0.range(of: ts, options: .regularExpression) != nil }) {
+            if let r = line.range(of: ts, options: .regularExpression) { return short(line[r.upperBound...]) }
+            return short(line.range(of: "error:").map { line[$0.upperBound...] } ?? line[...])
         }
-        let text = line.range(of: "error:").map { String(line[$0.upperBound...]) } ?? line
-        return String(text.trimmingCharacters(in: .whitespaces).prefix(240))
+        if let failed = lines.first(where: { $0.hasSuffix(" FAILED") && $0.contains(" > ") && !$0.hasPrefix(">") }) {
+            return short(failed.dropLast(" FAILED".count) + " failed")
+        }
+        if let gradle { return short(gradle) }
+        guard let line = lines.first(where: shellError) else { return nil }
+        // `zsh:1: command not found: gradle` → `command not found: gradle`
+        return short(line.range(of: #"^(zsh|bash|sh)(:[0-9]+)?: "#, options: .regularExpression).map { line[$0.upperBound...] } ?? line[...])
+    }
+
+    /// `file:///x/app/Foo.kt:12:5 Unresolved reference 'bar'.` (or the older `/x/Foo.kt: (12, 5): …`) →
+    /// `Foo.kt:12:5: Unresolved reference 'bar'.`
+    static func kotlinError(_ s: String) -> String {
+        var text = s.hasPrefix("file://") ? String(s.dropFirst(7)) : s
+        if let m = text.firstMatch(of: #/^(?:\S*/)?([^/\s:]+):(\d+):(\d+) (.*)$/#) {
+            text = "\(m.1):\(m.2):\(m.3): \(m.4)"
+        } else if let m = text.firstMatch(of: #/^(?:\S*/)?([^/\s:]+): \((\d+), (\d+)\): (.*)$/#) {
+            text = "\(m.1):\(m.2):\(m.3): \(m.4)"
+        }
+        return text
     }
 
     static func value(_ key: String, in block: String) -> String? {

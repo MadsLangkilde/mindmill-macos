@@ -71,7 +71,10 @@ extension SessionHub {
     /// The work is over: its PR completed, its item resolved and merged, or the review no longer waits.
     /// Unknown until the tracker has answered, and never while the session runs.
     public func isWorkDone(_ s: WorkSession) -> Bool {
-        guard let about = s.about, !s.chat.isBusy, !s.crewState.needsUser, !s.limitStopped else { return false }
+        guard !s.chat.isBusy, !s.crewState.needsUser, !s.limitStopped else { return false }
+        // Its pull request was merged, and no newer one of it is open.
+        if s.prOutcome?.kind == .merged, landing(s)?.waitsToMerge != true { return true }
+        guard let about = s.about else { return false }
         let quiet = Date().timeIntervalSince(s.updated) > 3600
         if let id = Self.number(about, "wi:"), let work = myWork {
             let item = work.items.first { $0.id == id }
@@ -162,7 +165,7 @@ extension SessionHub {
 
     /// Done and not yet archived or kept: the session asks whether to archive it.
     public func asksToArchive(_ s: WorkSession) -> Bool {
-        s.role != .overseer && s.role != .member && s.archived == nil && !isArchived(s) && status(s) == .done
+        prOffer(s) != nil || (s.role != .overseer && s.role != .member && s.archived == nil && !isArchived(s) && status(s) == .done)
     }
 
     /// Notes when sessions turn done, once their work items and pull requests are known, so each asks to be
@@ -178,6 +181,7 @@ extension SessionHub {
 
     /// What finished the session's work, for the Archive question.
     public func doneReason(_ s: WorkSession) -> String {
+        if let o = s.prOutcome, landing(s)?.waitsToMerge != true { return o.text }
         let about = s.about ?? ""
         if let id = Self.number(about, "wi:") {
             let itemPRs = myWork?.items.first { $0.id == id }?.prs.map(\.id) ?? []

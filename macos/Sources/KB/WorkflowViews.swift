@@ -665,7 +665,7 @@ struct EntryActionBanner: View {
                     Chip(text: chip.text, color: chip.color)
                     Text(status.isUpcoming ? "Prepare it with \(Brain.name), or start taking notes." :
                             entry.meetingSummarizing ? "\(Brain.name) is writing the summary." :
-                            status == .live ? "Notes are being taken." : "Review what \(Brain.name) proposed, then file it.")
+                            status == .live ? "Notes are being taken." : "Review what \(Brain.name) suggests; only what you accept is filed.")
                         .foregroundStyle(.secondary)
                 } actions: {
                     if status.isUpcoming {
@@ -681,14 +681,12 @@ struct EntryActionBanner: View {
             let changes = model.factChanges(for: entry.id)
             if !changes.isEmpty {
                 // Above the entry's own scroll view: a long proposal must scroll here, never grow the window.
-                ScrollView(.vertical) {
+                FittingScroll(maxHeight: 340) {
                     VStack(spacing: 0) {
                         ForEach(changes) { c in FactChangeCard(change: c, fact: entry) }
                     }
                     .padding(.bottom, 8)
                 }
-                .frame(maxHeight: 340)
-                .fixedSize(horizontal: false, vertical: true)
                 .overlay(alignment: .bottom) { Divider() }
             }
         default:

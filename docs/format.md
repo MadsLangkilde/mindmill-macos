@@ -299,12 +299,17 @@ Body sections, in this order, each optional:
 - `## Questions`: the questions the user prepared, a task list. `- [ ] question` and `- [x] question` once it has been answered, with the
   answer on an indented line right under it: `  - Answer: <one line>`.
 - `## Raw notes`: what the user typed during the meeting, verbatim. Kept after filing.
-- `## Transcript`: on-device speech-to-text from the app's Transcribe, `- HH:MM [da] **Speaker:** text`
+- `## Transcript`: only in older meeting files. The transcript is kept apart from the notes, in its own file
+  next to the meeting: `<meeting file name>.files/transcript.md`, one line each, `- HH:MM [da] **Speaker:** text`
   (`You`, `Others`, `Room`; the language tag is optional and says which language the line was recognised
-  in). No audio is ever stored.
+  in). No audio is ever stored. The app moves an older `## Transcript` section into that file when it next writes the
+  transcript or files the meeting.
 - `## Transcript summary`: during review only. What the transcript adds to the notes, one `### topic` part
   each; filing adds the parts the user kept to `## Summary` under `## From the conversation` and drops this
   section.
+- `## Suggested summary`: during review only. The write-up Claude suggests from the notes; filing writes it to
+  `## Summary` when the user accepts it (as edited) and drops this section, so nothing is in `## Summary` that the
+  user didn't accept.
 - `## Summary`: the meeting-companion write-up (Context, Decisions, Q&A, Open questions, Action items).
 
 ## Follow-ups

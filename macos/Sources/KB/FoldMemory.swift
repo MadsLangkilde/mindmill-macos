@@ -38,11 +38,11 @@ struct FoldBlock<Content: View, Trailing: View>: View {
                             .foregroundStyle(.secondary)
                         Text(title).font(.headline)
                         if let count { Text("\(count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                        Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Spacer()
                 trailing
             }
             if open.wrappedValue { content }

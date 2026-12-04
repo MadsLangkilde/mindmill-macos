@@ -200,6 +200,8 @@ private struct FactoryPanelChrome<Accessory: View, Content: View>: View {
                 .fixedSize()
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { model.editFactoryDashboard(factory.id) { $0.setCollapsed(slot.kind, !slot.collapsed) } }
     }
 }
 
@@ -708,7 +710,7 @@ private struct FactoryQuestionCard: View {
                 } else if let m = factory.run?.lastMilestone(for: id) {
                     Text("Where it is: \(m.text)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                DisclosureGroup(isExpanded: $showItem) {
+                FoldingDisclosure(isExpanded: $showItem) {
                     itemText(detail, loading: model.workItemDetailLoading.contains(id)).padding(.top, 4)
                 } label: {
                     Text("About the work item").font(.callout.weight(.semibold)).foregroundStyle(.secondary)

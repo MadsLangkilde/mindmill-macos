@@ -280,7 +280,7 @@ private struct PairedPhonesView: View {
 
 private struct TroubleshootingView: View {
     var body: some View {
-        DisclosureGroup("If the phone can't connect") {
+        FoldingDisclosure("If the phone can't connect") {
             VStack(alignment: .leading, spacing: 6) {
                 tip("Same network or Tailscale", "The phone and this Mac must be on the same Wi-Fi, or both signed in to your Tailscale tailnet.")
                 tip("Mindmill must be running", "The Mac answers only while Mindmill is open and the Mac is awake. Closing the lid puts it to sleep unless Stay reachable with the lid closed is on.")

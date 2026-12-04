@@ -241,7 +241,7 @@ struct RepoGit: Sendable {
         let mainRef = remote.contains(main) ? "origin/\(main)" : main
         var prs: [WorkPR] = []
         if let origin, origin.contains("github.com") {
-            let r = await TestShell.run("gh pr list --state all --limit 100 --json number,state,isDraft,headRefName,baseRefName,url,title",
+            let r = await TestShell.run("gh pr list --state all --limit 100 --json number,state,isDraft,headRefName,baseRefName,url,title,author",
                                         cwd: URL(fileURLWithPath: root), environment: env, timeout: 25)
             if r.code == 0 { prs = WorkPR.gitHub(r.output) }
         }
@@ -259,11 +259,13 @@ struct RepoGit: Sendable {
                     var branch = copy?.branch ?? WorkLanding.mentionedBranch(branches, in: t.texts)
                         ?? itemPRs.first(where: \.isOpen)?.head.nilIfEmpty ?? itemPRs.first?.head.nilIfEmpty
                     // A branch merged into main and then deleted: still the session's, by what was seen before.
-                    if branch == nil, let r = t.remembered, copy == nil || copy?.branch == main { branch = r.branch }
+                    if branch == nil, let r = t.remembered, !r.branch.isEmpty, copy == nil || copy?.branch == main { branch = r.branch }
                     var f = WorkLanding.Facts(main: main, branch: branch, all: all)
                     f.onMain = branch == main && t.workItem == 0
                     f.prs = branch.map { b in all.filter { $0.head == b } } ?? []
                     f.prs += itemPRs.filter { p in !f.prs.contains(p) }
+                    if f.prs.isEmpty, let r = t.remembered, branch == nil || branch == r.branch,
+                       let p = WorkPR.remembered(r.pr, branch: r.branch, in: all) { f.prs = [p] }
                     if let branch {
                         let isLocal = local[branch] != nil
                         f.pushed = remote.contains(branch)
@@ -282,7 +284,7 @@ struct RepoGit: Sendable {
                             f.unpushed = f.ahead
                         }
                     }
-                    if f.ahead == 0, let r = t.remembered, r.branch == branch {
+                    if f.ahead == 0, let r = t.remembered, !r.tip.isEmpty, r.branch == branch {
                         f.tipInMain = await Self.git(root, "merge-base --is-ancestor \(Self.q(r.tip)) \(Self.q(mainRef)) && echo yes", environment: env) == "yes"
                     }
                     if let copy {

@@ -28,6 +28,7 @@ struct NotesTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.documentView = tv
         scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         tv.delegate = context.coordinator

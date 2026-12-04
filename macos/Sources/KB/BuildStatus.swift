@@ -169,7 +169,7 @@ struct SessionTitleBlock: View {
         let split = SessionTitle.split(session.title)
         let badges = model.badges(session)
         VStack(alignment: .leading, spacing: 2) {
-            Text(split.text)
+            (session.isIncognito ? Text(Image(systemName: "eye.slash")).foregroundStyle(.secondary) + Text(" ") + Text(split.text) : Text(split.text))
                 .font(.callout.weight(bold ? .semibold : .regular))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)

@@ -2,46 +2,72 @@ import KBCore
 import KBEngine
 import SwiftUI
 
-/// Under the editor whenever there is something to save: a draft to turn into a real entry, or unsaved edits.
+/// At the top of an entry while it is being edited, is a draft, or has unsaved changes: always in view, with Save
+/// and the way out next to each other.
 struct SaveBar: View {
     @Environment(AppModel.self) private var model
     let doc: EntryDocument
     @State private var confirmDiscard = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            if doc.isDraft {
-                Image(systemName: "doc.badge.ellipsis").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Draft").font(.callout.weight(.semibold))
-                    Text("Kept under Drafts until you save it. \(Brain.name) doesn't see drafts.")
-                        .font(.caption).foregroundStyle(.secondary)
+        AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 150) {
+            Image(systemName: doc.isDraft ? "doc.badge.ellipsis" : doc.isDirty ? "circle.fill" : "pencil")
+                .font(doc.isDirty && !doc.isDraft ? .system(size: 8) : .body)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button(cancelTitle, role: doc.isDraft ? .destructive : nil) { cancel() }
+                Button {
+                    if model.save() { model.isEditing = false }
+                } label: {
+                    Text(saveTitle).frame(minWidth: 60)
                 }
-            } else {
-                Circle().fill(Color.accentColor).frame(width: 8, height: 8)
-                Text("Unsaved changes").font(.callout.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .help(doc.isDirty || doc.isDraft ? "Save (⌘S)" : "Stop editing")
             }
-            Spacer()
-            Button(doc.isDraft ? "Discard Draft…" : "Discard Changes", role: .destructive) {
-                if doc.isDraft { confirmDiscard = true } else { model.discardChanges() }
-            }
-            Button {
-                model.save()
-            } label: {
-                Text("Save").frame(minWidth: 60)
-            }
-            .buttonStyle(.borderedProminent)
-            .help("Save (⌘S)")
+            .fixedSize()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-        .confirmationDialog("Discard the draft “\(doc.title)”?", isPresented: $confirmDiscard) {
-            Button("Discard Draft", role: .destructive) { model.discardDraft() }
+        .padding(.vertical, 9)
+        .background(Color.accentColor.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+        .confirmationDialog(doc.isDraft ? "Discard the draft “\(doc.title)”?" : "Discard your changes to “\(doc.title)”?",
+                            isPresented: $confirmDiscard) {
+            if doc.isDraft {
+                Button("Discard Draft", role: .destructive) { model.discardDraft() }
+            } else {
+                Button("Discard Changes", role: .destructive) { model.discardChanges() }
+            }
         } message: {
-            Text("It is deleted.")
+            Text(doc.isDraft ? "It is deleted." : "The entry goes back to how it was saved.")
         }
+    }
+
+    private var title: String {
+        doc.isDraft ? "Draft" : doc.isDirty ? "Unsaved changes" : "Editing"
+    }
+
+    private var detail: String {
+        if doc.isDraft { return "Kept under Drafts until you save it. \(Brain.name) doesn't see drafts." }
+        return doc.isDirty ? "Save keeps them. Cancel goes back to the saved version." : "Change the fields and the text below, then save."
+    }
+
+    private var cancelTitle: String {
+        doc.isDraft ? "Discard Draft…" : "Cancel"
+    }
+
+    private var saveTitle: String {
+        doc.isDirty || doc.isDraft ? "Save" : "Done"
+    }
+
+    private func cancel() {
+        if doc.isDraft || doc.isDirty { confirmDiscard = true } else { model.isEditing = false }
     }
 }
 

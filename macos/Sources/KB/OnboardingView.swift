@@ -257,7 +257,7 @@ private struct AssistantStep: View {
             Text("Pick the brain: the AI that runs your sessions, answers your questions and keeps the knowledge base up to date. Mindmill names it in buttons and menus.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             BrainPicker()
-            DisclosureGroup("Use other models for specific tasks", isExpanded: $showTasks) {
+            FoldingDisclosure("Use other models for specific tasks", isExpanded: $showTasks) {
                 TaskAssignments().padding(.top, 6)
             }
             .font(.callout)
@@ -612,7 +612,7 @@ private struct VoiceStep: View {
             Label("Voice is on", systemImage: "waveform").font(.title3.weight(.semibold))
             Text("Talk to Mindmill on this Mac with ⌥⌘V, or from the Mindmill app on your phone. It uses the speech recognition and voices built into your Mac and phone, with \(Brain.name) doing the thinking. Nothing to set up.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            DisclosureGroup("Add an API key for smoother voice (optional)", isExpanded: $addKey) {
+            FoldingDisclosure("Add an API key for smoother voice (optional)", isExpanded: $addKey) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("A real-time voice API answers faster and sounds more natural. The key stays on this Mac, readable only by your user; your phone talks through the Mac. If the key stops working, Mindmill switches back to the built-in voice by itself.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -101,11 +101,13 @@ with the tool added to `--allowedTools`).
 - **Live meeting:** the raw notes pane is the meeting file's `## Raw notes` section. Save it at most
   every 2 s while typing (debounced), so a crash loses nothing. Flags go into the gutter next to the
   note they answered. `ANSWERED:` lines tick the matching question in the file.
-- **Review:** show the meeting's `## Summary` (editable) and every inbox entry with
-  `proposed_by == <meeting id>`, plus backlog entries whose `source` contains it, as cards with
-  checkboxes. **File selected** runs `kb inbox approve <id>` for each ticked card and `kb inbox reject <id>`
-  for each unticked one, leaves backlog entries as `proposed` (the Backlog section is where they are
-  created), and sets the meeting to `status: filed`.
+- **Review:** every suggestion with a checkbox, each editable: the meeting's `## Suggested summary`, the
+  `## Transcript summary` parts, every inbox entry with `proposed_by == <meeting id>`, and backlog entries whose
+  `source` contains it. The transcript (its own file, `<meeting file name>.files/transcript.md`) can be read
+  beside them, and **Look Again** asks Claude for what it missed, which comes back as more suggestions.
+  **File Accepted** writes the ticked summary and parts as `## Summary`, runs `kb inbox approve <id>` for each
+  ticked card and `kb inbox reject <id>` for each unticked one, leaves ticked backlog entries as `proposed` (the
+  Backlog section is where they are created), and sets the meeting to `status: filed`.
 - **Backlog:** a **Create in <tracker>** button runs `kb backlog create <id> --yes`, which posts the item
   and writes `work_item` and `url` back. **Reject** runs `kb backlog reject <id>`.
 

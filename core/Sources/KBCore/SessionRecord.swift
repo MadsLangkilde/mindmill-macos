@@ -51,13 +51,18 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var folders: [String]?
     /// A usage limit stopped its work: it carries on by itself once the limit resets.
     public var limitStopped: Bool?
+    /// What became of its pull request once it was merged or closed, and what the user answered.
+    public var prOutcome: PROutcome?
+    /// Whether the user keeps it; nil (sessions from before the choice existed, and ones started by Mindmill) is saved.
+    public var keeping: SessionKeeping?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
                 messages: [Message] = [], role: SessionRole = .solo, parentID: String? = nil, strategy: String? = nil,
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
-                limitStopped: Bool? = nil) {
+                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil) {
+        self.keeping = keeping
         self.limitStopped = limitStopped
         self.brief = brief
         self.folders = folders
@@ -84,7 +89,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
-        case limitStopped
+        case prOutcome
+        case limitStopped, keeping
     }
 
     public init(from decoder: Decoder) throws {
@@ -110,6 +116,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         brief = try c.decodeIfPresent(String.self, forKey: .brief)
         folders = try c.decodeIfPresent([String].self, forKey: .folders)
         limitStopped = try c.decodeIfPresent(Bool.self, forKey: .limitStopped)
+        prOutcome = (try? c.decodeIfPresent(PROutcome.self, forKey: .prOutcome)) ?? nil
+        keeping = try? c.decodeIfPresent(SessionKeeping.self, forKey: .keeping)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.
@@ -126,6 +134,27 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         records.filter { $0.isAssistant && $0.archived != true && (scope == nil || $0.project == scope) }
             .max { $0.updated < $1.updated }
     }
+}
+
+/// Whether a session the user started is kept. It starts undecided, and the user saves it or goes incognito: an
+/// incognito session is never written to disk, nothing from it goes into the knowledge base, and archiving deletes it.
+public enum SessionKeeping: String, Codable, Sendable, CaseIterable {
+    case undecided, saved, incognito
+
+    /// Sessions the user starts and sees get the choice; the overview, crew members, the assistant and sessions
+    /// Mindmill starts in the background (factories) don't.
+    public static func initial(role: SessionRole, parentID: String?, shown: Bool, about: String?) -> SessionKeeping? {
+        guard shown, parentID == nil, role == .solo || role == .lead, about != SessionRecord.assistantAbout else { return nil }
+        return .undecided
+    }
+
+    /// Whether a session with this choice is written to the session store.
+    public static func persisted(_ k: SessionKeeping?) -> Bool { k != .incognito }
+
+    /// Put in front of the next message once the user goes incognito.
+    public static let incognitoNote = "This conversation is now incognito: don't write anything from it to the knowledge base, notes, facts, memory or any other file meant to keep it, unless I ask you to in this conversation."
+    /// Put in front of the next message once the user saves it after going incognito.
+    public static let savedNote = "This conversation isn't incognito any more: you may keep things from it as usual."
 }
 
 public enum SessionSpace: String, Codable, Sendable {

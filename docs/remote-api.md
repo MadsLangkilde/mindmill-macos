@@ -248,13 +248,15 @@ payload. Headers:
 | `inbox.approve` / `inbox.reject` | `ids[]` | `done` |
 | `facts.proposed` | `scope` | `entries[]` |
 | `tracker.items` | `scope`, `mine?` | `me`, `items[]` (as the app's backlog: id, type, title, state, stage, sprint, assignee, tags…) |
-| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?, waitsFor?, factory?{id, name, workItem}, limitStopped?` (true: a usage limit stopped it; it carries on by itself), `resumesAt?` (Unix seconds, while the limit holds), `landing?` (Build sessions whose code was looked up: where it is, as on [factory board](#factory-board) cards: `{state, title, detail, main, inMain, branch?, pr?, …}`); see [Plan sessions](#plan-sessions) |
+| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?, waitsFor?, factory?{id, name, workItem}, limitStopped?, keeping?` (undecided/saved/incognito; see `session.keeping`) (true: a usage limit stopped it; it carries on by itself), `resumesAt?` (Unix seconds, while the limit holds), `landing?` (Build sessions whose code was looked up: where it is, as on [factory board](#factory-board) cards: `{state, title, detail, main, inMain, branch?, pr?, …}`), `prOutcome?` (Build: its pull request merged or closed; see [Merged and closed pull requests](#merged-and-closed-pull-requests)); see [Plan sessions](#plan-sessions) |
 | `session.get` | `id`, `since?` (items already seen) | `session`, `items[]` (`role`: user/assistant/error/status/tool/limit, `limit` being where a usage limit stopped it, once, with when it carries on; `text`, `at?`: ISO 8601 time it was sent or arrived, missing for items from before times were kept), `count`, `denials[]` (what Claude was refused in its last turn, such as `Bash(npm run build)`; empty unless `session.state` is `blocked`) |
 | `session.send` | `id`, `text`, `spoken?` (true: said out loud and the reply will be read aloud) | `sent`. While a usage limit is reached it fails with `limited`, whose `message` says until when: keep the text in the box and let the user send it later |
 | `usage.get` | | How much of the plan's usage limits is used, as Claude Code reported it with its last turn: `brain`, `limited` (a limit is reached: nothing can be sent until it resets), `limit?{title, text, resetsAt?, resumeAt, since}` (`text` is a sentence to show as is; sessions it stopped carry on at `resumeAt`, Unix seconds), `checked?` (when it was reported), `windows[]{id (five_hour/seven_day/…), title (5-hour, Weekly…), percent?, resetsAt?, status (allowed/allowed_warning/rejected)}`. Show `limit.text` across every screen while `limited`, and lock every message box |
 | `session.new` | `space`, `title?`, `scope?`, `message?`, `spoken?` (as for `session.send`), `assistant?` (Plan only: an assistant session, as `assistant.open` makes) | `id` |
+| `session.keeping` | `id`, `keeping` (`saved`/`incognito`) | `keeping`. A session the user started has `keeping: undecided` in `sessions.list`/`session.get` until they choose: show "Save Session" and "Incognito" with it. An incognito session is never written to disk, the AI is told to keep nothing from it, `session.get` gives it no `suggestions`, and archiving it deletes it. Sessions without `keeping` are saved |
 | `session.stop` | `id` | `stopped`: stops what the session is doing, without asking (Mac 2026-11-24 and later; before that, run the `session.stop` action, which asks first) |
 | `session.archive` | `id`, `archived` (false takes it out of the archive) | `archived` |
+| `session.prAnswer` | `id`, `answer` (`archive`, `cleanUp` or `keep`) | `answer`, `text` (what the Mac did, in a sentence or two), `archived`; see [Merged and closed pull requests](#merged-and-closed-pull-requests) (Mac 2026-12-04 and later) |
 | `app.structure` | `scope?` | `scope`, `modes[]`; see [App structure](#app-structure) |
 | `kb.run` | `args[]`, `stdin?` | `output`: runs the `kb` command; reaches whatever has no method yet |
 
@@ -313,6 +315,20 @@ What `session.get` gives is the Mac's transcript as is:
   for that session and asks Claude to try again.
 - `spoken: true` on `session.send` and `session.new` (Mac 2026-11-24 and later; older Macs ignore it) asks Claude for
   a short spoken-style answer. The transcript shows the message as the user said it.
+
+### Merged and closed pull requests
+
+The Mac follows each Build session's pull request by itself (whether or not a window shows it). When it merges or
+closes, the session's transcript gets a `status` item saying so ("Pull request #12 was merged into main."), once per
+pull request, and the session's `sessions.list`/`session.get` item gets `prOutcome`:
+`{number, url?, state (merged/closed), base, main, inMain, mine (the user's own pull request), text (the transcript's
+line), at (Unix seconds), asks, cleanUp, question?, detail?, answer? (archive/cleanUp/keep)}`.
+
+While `asks` is true, show an offer on the session screen, in the layout: `text`, then `question` and `detail`, and
+the buttons Keep, Archive and, when `cleanUp` is true (the user's own pull request merged into main), Archive and
+Clean Up. Send the choice with `session.prAnswer`; show its `text`. Keep leaves the session in the list and it
+doesn't ask again; Clean Up archives it and removes its worktree and branches where nothing would be lost (what
+would lose something stays, and `text` says what). Older Macs have no `prOutcome`.
 
 ### App structure
 
@@ -636,9 +652,10 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 
 | Method | Params | Result |
 |---|---|---|
-| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, number?, platform?, url?, size?, message?, session?, hasLog`: `number` counts a target's builds 1, 2, 3…; show it with `created` ("Build 12 · today 14:32") so builds can be told apart: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output); `note?` (none of the scope's repositories is on this computer). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
+| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, number?, platform?, url?, size?, message?, session?, hasLog`: `number` counts a target's builds 1, 2, 3…; show it with `created` ("Build 12 · today 14:32") so builds can be told apart: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output; `step?`: while `building`, what the Mac is doing now ("Building the APK…"); `fixes?`: the build this one is the fixed version of; `fix?{session, title?, state, next?, asked}`: a session was asked to fix this build with `test.fix`, `state` being `working`, `needsYou` (it asks the user something first: open the session), `stopped` (it stopped before it finished; telling it to go on brings the build), `building` (the fixed version, `next`, is building), `fixed` or `failed` (how `next` went)); `note?` (none of the scope's repositories is on this computer). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
 | `test.download` | `delivery` | `name, size, sha256, chunks`; then the file arrives as `file` binary frames |
 | `test.log` | `delivery` | `log` (what the build and tests printed, the last 60,000 characters), `firstError?` (the first error line in it). `not_found` when the delivery has no log yet |
+| `test.fix` | `delivery`, `text?` (what's wrong, in the user's words), `new?` (true: a new session even when the build's own could go on) | `session`, `title`, `continued` (true: the build's own session was asked), `speech`. Asks a Build session to fix a build that failed or that the phone couldn't install, with its log: the session whose version it was goes on, else a new one starts in the copy of the code it was built from. When that session finishes without a question for the user, the Mac builds the same target from it again and delivers it as usual, with `fixes` naming the broken build; meanwhile `test.status` shows the broken build's `fix`. A build that worked needs `text`. `failed` with a `message` when it can't (still building, no Claude on the Mac) |
 | `test.sources` | `scope?` | `local{branch?}` (this Mac's own copy of the project and the branch it is on), `sessions[]{id, title, branch?}` (Build sessions working in their own copy of one of the scope's repositories). Takes a few seconds: it asks git. Pass a session's `id` as `session` to `test.deliver` to build its version; leave `session` out for the Mac's own |
 | `test.installed` | `delivery`, `ok`, `message?` (what the package installer said) | `noted`. A failed install leaves the build `sent`, so it can be installed again, with `message` saying why in plain words (another app signed with a different key, a newer version on the phone) |
 | `test.send` | `delivery` | `sent`, `platform?`: the delivery goes again, as the `test.delivery` event, to the phones of its platform (all phones when it has none), with a push to those not connected. For a desktop client, which shows `apk` and `testflight` deliveries but never installs them: its "Send to phone". A review card's build goes with `review.respond` `install` |
@@ -648,7 +665,7 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 
 | Event | Data | What to do |
 |---|---|---|
-| `test.delivery` | `id, scope, target, kind (apk/url/preview/testflight), title, created, number?, url? (kind url: open it), size?, platform? (android/ios)` | `apk`: `test.download`, check the SHA-256, install with the package installer, then `test.installed`. `url`: open in the web view or browser; on an iPhone an `itms-services://` link installs an ad hoc build. `testflight` (iPhones only): the build was uploaded to TestFlight; open the TestFlight app (`url`, else `itms-beta://`). `preview`: open `preview.get` path `index.html` |
+| `test.delivery` | `id, scope, target, kind (apk/url/preview/testflight), title, created, number?, url? (kind url: open it), size?, platform? (android/ios), fixes?` (the build it is the fixed version of) | `apk`: `test.download`, check the SHA-256, install with the package installer, then `test.installed`; a phone that asked for `fixes` with `test.fix` installs it by itself. `url`: open in the web view or browser; on an iPhone an `itms-services://` link installs an ad hoc build. `testflight` (iPhones only): the build was uploaded to TestFlight; open the TestFlight app (`url`, else `itms-beta://`). `preview`: open `preview.get` path `index.html` |
 | `review.card` | `id, scope, title, summary, workItem?, session?, factory?, tests{passed, failed, lines[]}, images[]{title, path, before?}, delivery?, actions[]` | Show the card; images load with `preview.get` (`delivery` = the card id). A card without `session` or `factory` is a build someone asked for: no push or notification comes with it, and the Android app shows it only as that build |
 
 ### Meetings
@@ -658,10 +675,26 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 | `meeting.start` | `scope?`, `title?` | `meeting` (an entry id) |
 | `meeting.line` | `meeting`, `text`, `speaker` (`Room`/`You`), `language?` | `added` |
 | `meeting.note` | `meeting`, `text` | `added` |
-| `meeting.stop` | `meeting` | `stopped`; the Mac writes the summary and proposals |
-| `meeting.get` | `meeting` | `title, notes, transcript[], summary?, state (live/summarising/done)` |
+| `meeting.stop` | `meeting` | `stopped`; the Mac writes suggestions for review (see below) |
+| `meeting.get` | `meeting` | `title, notes, transcript[]{time, speaker, text}, summary?, state (live/summarising/done)`, `stage` (`prepare`/`live`/`summarizing`/`review`/`filed`), `review?` (in `review`, see below) |
+| `meeting.review.set` | `meeting`, `item`, `accept` (boolean) | `accepted`: accept or reject one suggestion |
+| `meeting.review.edit` | `meeting`, `item`, `text?`, `title?`, `summary?` | `saved`: `text` is the summary's or a part's text, or a proposal's body; `title` a part's topic or a proposal's title; `summary` a proposal's one line |
+| `meeting.review.ask` | `meeting`, `text` (what was missed: "add what we said about X") | `asked`; the Mac looks again in the transcript and notes, adds what it finds as more suggestions, and sends `meeting.changed` |
+| `meeting.file` | `meeting`, `keepTranscript?` (boolean, default true) | `filing`: creates the accepted suggestions only, and sends `meeting.changed` when done (`stage` `filed`) |
 
 Screenshots during a meeting go as `screen` binary frames; the Mac reads them for the notes.
+
+The transcript is kept apart from the notes: `notes` and `summary` never contain it, and `transcript[]` has every
+line (also after the meeting). After `meeting.stop` the Mac writes suggestions; nothing is saved into the meeting or
+the knowledge base until the user accepts it. In `stage` `review`, `review` is
+`{summary?{id, text, accepted}, parts[]{id, title, text, accepted}, proposals[]{id, project, section, kind?, title, summary, reason?, fromTranscript, accepted}, keepTranscript, looking, reply?}`:
+`summary` the suggested notes (null for a meeting reviewed before this existed: its `summary` is edited in place),
+`parts` what the conversation added that the notes don't have, each a topic, and `proposals` the entries to create
+(`section` `decisions`, `facts`, `followups`, `ideas`, `architecture`, `references`, `notes` or `backlog`, with
+`kind` `pbi`/`bug` for backlog). Every suggestion starts accepted. `item` names one: `summary`, a part's `id`
+(`part:<n>`), or a proposal's `id`. `looking` is true while the Mac looks again, and `reply` says what the last look
+found. `meeting.file` writes the accepted summary and parts as the meeting's summary, approves the accepted proposals
+and drops the rest; accepted backlog items wait on the Mac to be created in the tracker.
 
 ### Push notifications
 
@@ -940,6 +973,7 @@ Mac offers a Plan session that reviews the sprint with Claude's connector instea
 | `test.detect` | write | `scope?` | Look for what can be tested in a project again (apps, web, services); data `targets[]{id, type, title}`. A project-wide scope covers its scopes' repositories. |
 | `test.check` | write | `scope?` | Check this Mac's tools and the project's compatibility for testing again. |
 | `test.deliver` | write | `target`, `scope?`, `session?` (the Build session whose version to build, from `test.sources`; absent: the Mac's own copy) | Build a test target and deliver it: to the phone, a preview, a link. A Build session's "Test" button, and the Test screen's "Build" for a target that is `ready` with no `unavailable`. The answer comes when the build is done, often minutes later: wait up to 45 minutes. Meanwhile `test.status` lists the delivery with `state: building` |
+| `test.fix` | write | `delivery?` (default: the project's latest build, when it went wrong), `scope?`, `text?`, `new?` (boolean) | Have a session fix a test build that failed or wouldn't install; when it's done, the build is made and delivered again. Data `session, title, continued` |
 | `test.server.stop` | destructive | `id` | Stop a running dev server. |
 
 ### Projects
@@ -1030,7 +1064,8 @@ methods above instead.
 Mac's reminder off, `speech` ends with "Tell everyone it's being transcribed." `meeting?` left out in the others means
 the meeting running on the Mac (the most recent when several are open). After `meeting.mac.stop` the stage is
 `summarizing` and then `review`: show `meeting.mac.status` `proposals`, then `meeting.mac.file` files the summary and
-the proposals (all are kept; untick them on the Mac to leave some out). The `meeting.changed` event fires for these
+the proposals (all are kept; untick them on the Mac to leave some out). To review each suggestion from the phone, open
+the meeting with `meeting.get` and use `meeting.review.*` and `meeting.file`. The `meeting.changed` event fires for these
 too. Past meetings: `meetings.list` (a day), `entry.read`, and the `meeting.get` method.
 
 ### Navigation

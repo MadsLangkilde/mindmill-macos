@@ -95,6 +95,20 @@ struct RemoteSessionView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             Divider()
+            if let k = s?.keeping, k != .saved {
+                AdaptiveCardLayout(spacing: 10, minInfoWidth: 240) {
+                    Label(k == .incognito ? "Incognito: not saved, and nothing from it goes into the knowledge base."
+                          : "Not saved yet: save it, or go incognito.", systemImage: k == .incognito ? "eye.slash" : "tray.and.arrow.down")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ChipRow(spacing: 8) {
+                        Button(k == .incognito ? "Save Instead" : "Save Session") { keep(.saved) }
+                        if k == .undecided { Button { keep(.incognito) } label: { Label("Incognito", systemImage: "eye.slash") } }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.secondary.opacity(0.06))
+                Divider()
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -145,6 +159,12 @@ struct RemoteSessionView: View {
         }
         .onDisappear { transcript?.stop() }
         .onChange(of: mindmill.sessionChanges[sessionID]) { _, _ in Task { await transcript?.load() } }
+    }
+
+    private func keep(_ k: SessionKeeping) {
+        Task {
+            do { try await transcript?.setKeeping(k) } catch { model.notice = error.localizedDescription }
+        }
     }
 
     private func send() {

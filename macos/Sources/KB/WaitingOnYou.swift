@@ -252,14 +252,55 @@ private struct WaitingSessionCard: View {
 }
 
 /// A session whose work is done asks whether to archive it. Keep leaves it in the list for good; unanswered, it is
-/// archived by itself after a few days.
+/// archived by itself after a few days. When its pull request merged or closed, it says so, and offers Archive and
+/// Clean Up for the user's own pull request merged into main.
 struct ArchiveAsk: View {
     @Environment(AppModel.self) private var model
     let session: WorkSession
     var inOverview = false
+    @State private var working = false
 
     var body: some View {
-        let card = AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 220) {
+        if let o = model.engine.sessions.prOffer(session) {
+            framed(prCard(o), color: o.kind == .merged ? .green : .secondary)
+        } else {
+            framed(doneCard, color: .green)
+        }
+    }
+
+    private var name: String { SessionTitle.split(session.title).text }
+
+    private func prCard(_ o: PROutcome) -> some View {
+        AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 220) {
+            Image(systemName: o.kind == .merged ? "arrow.triangle.merge" : "xmark.circle.fill")
+                .foregroundStyle(o.kind == .merged ? Color.green : Color.secondary).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(inOverview ? "“\(name)”: \(o.text)" : o.text)
+                    .font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(o.question + " " + o.offerDetail)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            FlowLayout(spacing: 8, centered: false) {
+                if inOverview { Button("Open") { model.openSession(session) } }
+                Button("Keep") { answer(.keep) }
+                    .help("Keep it in the list; it won't ask again")
+                if o.offersCleanup {
+                    Button("Archive") { answer(.archive) }
+                    Button(working ? "Cleaning Up…" : "Archive and Clean Up") { answer(.cleanUp) }
+                        .buttonStyle(.borderedProminent)
+                        .help("Archives the session and removes its worktree and branches where nothing would be lost")
+                } else {
+                    Button("Archive") { answer(.archive) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .disabled(working)
+        }
+    }
+
+    private var doneCard: some View {
+        AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 220) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(inOverview ? "“\(SessionTitle.split(session.title).text)” is done. Archive it?" : "The work is done. Archive this session?")
@@ -277,13 +318,27 @@ struct ArchiveAsk: View {
             }
             .fixedSize()
         }
+    }
+
+    @ViewBuilder
+    private func framed(_ card: some View, color: Color) -> some View {
         if inOverview {
             card.padding(10)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.green.opacity(0.35)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(color.opacity(0.35)))
         } else {
-            card.padding(12).background(Color.green.opacity(0.08))
+            card.padding(12).background(color.opacity(0.08))
             Divider()
+        }
+    }
+
+    private func answer(_ a: PROutcome.Answer) {
+        working = true
+        Task {
+            let text = await model.engine.sessions.answerPROutcome(session, a)
+            if a != .keep { model.notice = text }
+            if a == .cleanUp { model.refreshDonePRs(force: true) }
+            working = false
         }
     }
 }

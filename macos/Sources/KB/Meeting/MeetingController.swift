@@ -41,7 +41,11 @@ final class MeetingController {
     private(set) var ready = false
     private(set) var prep = ""
     private(set) var notes = ""
+    /// The summary shown: Claude's suggestion while there is one (`## Suggested summary`), else `## Summary`.
     var summary = ""
+    /// Claude suggested the notes; filing writes them to `## Summary` only when they stay accepted.
+    private(set) var hasSuggestion = false
+    var summaryAccepted = true
     /// `## Transcript summary` in parts; at filing the kept ones are added to the summary.
     private(set) var transcriptParts: [TranscriptSummary.Part] = []
     var leftOutParts: Set<Int> = []
@@ -87,6 +91,11 @@ final class MeetingController {
 
     var reviewError: String?
     private(set) var proposedCount: Int?
+    /// Claude is looking again for something the user asked for at review.
+    private(set) var lookingAgain = false
+    var lookAgainInput = ""
+    /// What the last look found, in Claude's words.
+    var lookAgainReply: String?
     var unticked: Set<EntryID> = []
     /// The backlog items ticked at review, offered for creating once the meeting is filed.
     var createAfterFiling: BacklogBatchRequest?
@@ -200,14 +209,16 @@ final class MeetingController {
         if !loadedOnce || (stage != .live && !notesDirty) {
             notes = doc.meetingSection(.rawNotes) ?? ""
         }
-        if !summaryDirty && !summaryEditing { summary = doc.meetingSection(.summary) ?? "" }
+        let suggestion = MeetingReview(body: doc.body).suggestedSummary
+        hasSuggestion = suggestion != nil
+        if !summaryDirty && !summaryEditing { summary = suggestion ?? doc.meetingSection(.summary) ?? "" }
         let parts = TranscriptSummary.parts(doc.meetingSection(.transcriptSummary) ?? "")
         if parts != transcriptParts {
             transcriptParts = parts
             leftOutParts = leftOutParts.filter { $0 < parts.count }
         }
         if transcript.isEmpty && !transcriber.isOn {
-            transcript = Self.parseTranscript(doc.meetingSection(.transcript) ?? "")
+            transcript = Self.parseTranscript(MeetingTranscriptFile.read(doc) ?? "")
         }
         if !loadedOnce {
             loadedOnce = true
@@ -307,6 +318,20 @@ final class MeetingController {
                     load()
                     stage = .review
                 }
+                model?.broadcastMeeting(self)
+            } else if tag == "lookagain" {
+                lookingAgain = false
+                if isError {
+                    lookAgainReply = "\(Brain.name) couldn't look again: \(text)"
+                } else if let found = ClaudeModes.parseFound(text) {
+                    let what = found.text.isEmpty ? "" : ": \(found.text)"
+                    lookAgainReply = found.count == 0 ? "Nothing new\(what)" : "\(found.count) new suggestion\(found.count == 1 ? "" : "s")\(what)"
+                } else {
+                    lookAgainReply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                model?.reload()
+                load()
+                model?.broadcastMeeting(self)
             } else if tag.hasPrefix("prep") {
                 model?.reload()
                 load()
@@ -316,6 +341,10 @@ final class MeetingController {
             pictureFiles.values.forEach { try? FileManager.default.removeItem(at: $0) }
             pictureFiles = [:]
             if stage == .summarizing { reviewError = reviewError ?? "\(Brain.name) stopped before finishing the summary." }
+            if lookingAgain {
+                lookingAgain = false
+                lookAgainReply = "\(Brain.name) stopped before it finished looking."
+            }
         default:
             break
         }
@@ -654,7 +683,15 @@ final class MeetingController {
             reviewError = notice ?? "\(Brain.name) is not available."
             return
         }
-        chat.send(ClaudeModes.review(id.rawValue), tag: "review", show: false)
+        chat.send(ClaudeModes.review(id.rawValue, transcript: transcriptFilePath()), tag: "review", show: false)
+    }
+
+    /// The transcript's own file, once it has lines; an older `## Transcript` section is moved there first.
+    func transcriptFilePath() -> String? {
+        guard let root else { return nil }
+        try? MeetingTranscriptFile.moveOut(id: id, root: root)
+        guard let doc = try? KBStore.load(id, root: root), MeetingTranscriptFile.read(doc) != nil else { return nil }
+        return MeetingTranscriptFile.url(meetingFile: doc.url).path
     }
 
     func retryReview() {
@@ -875,7 +912,7 @@ final class MeetingController {
         guard transcriptDirty, let root else { return }
         let md = transcript.map(\.markdown).joined(separator: "\n")
         do {
-            try MeetingFile.update(id, root: root) { $0.setMeetingSection(.transcript, md) }
+            try MeetingTranscriptFile.write(md, id: id, root: root)
             transcriptDirty = false
         } catch {
             notice = "Could not save the transcript: \(error.localizedDescription)"
@@ -907,8 +944,9 @@ final class MeetingController {
     func saveSummary() {
         guard let root else { return }
         let text = summary
+        let section: MeetingSection = hasSuggestion ? .suggestedSummary : .summary
         do {
-            try MeetingFile.update(id, root: root) { $0.setMeetingSection(.summary, text) }
+            try MeetingFile.update(id, root: root) { $0.setMeetingSection(section, text) }
             summaryDirty = false
             summaryEditing = false
         } catch {
@@ -922,40 +960,87 @@ final class MeetingController {
         for e in inboxCards + backlogCards where Self.fromTranscript(e) { setTicked(e.id, on) }
     }
 
-    static func fromTranscript(_ e: KBEntry) -> Bool {
-        (e.reason ?? "").lowercased().hasPrefix("from the transcript")
-    }
+    static func fromTranscript(_ e: KBEntry) -> Bool { MeetingReview.fromTranscript(e) }
 
     var keptParts: [TranscriptSummary.Part] {
         useTranscript ? transcriptParts.filter { !leftOutParts.contains($0.id) } : []
     }
 
-    /// Writes the summary with the transcript parts the user kept, and drops the parts section (and the
-    /// transcript itself when the user chose not to keep it).
-    private func mergeTranscriptSummary(root: URL) throws {
-        let hasParts = !transcriptParts.isEmpty
-        guard hasParts || !keepTranscript else { return }
-        let merged = TranscriptSummary.merged(summary: summary, keeping: keptParts)
-        let dropTranscript = !keepTranscript
-        try MeetingFile.update(id, root: root) { d in
-            if hasParts {
-                d.setMeetingSection(.summary, merged)
-                d.body = MeetingBody.removing(.transcriptSummary, in: d.body)
-            }
-            if dropTranscript { d.body = MeetingBody.removing(.transcript, in: d.body) }
+    /// Rewrites one part of what the conversation added.
+    func editPart(_ partID: Int, title: String, body: String) {
+        guard let root else { return }
+        let parts = transcriptParts.map { p in
+            p.id == partID ? TranscriptSummary.Part(id: p.id, title: KBEntry.oneLine(title), body: body.trimmingCharacters(in: .whitespacesAndNewlines)) : p
         }
-        if dropTranscript { transcript = [] }
-        summary = merged
+        do {
+            try MeetingFile.update(id, root: root) { $0.setMeetingSection(.transcriptSummary, TranscriptSummary.render(parts)) }
+            load()
+            model?.broadcastMeeting(self)
+        } catch {
+            notice = "Could not save it: \(error.localizedDescription)"
+        }
+    }
+
+    func setAccepted(_ item: MeetingReview.Item, _ on: Bool) {
+        switch item {
+        case .summary: summaryAccepted = on
+        case .part(let n): if on { leftOutParts.remove(n) } else { leftOutParts.insert(n) }
+        case .entry(let e): setTicked(e, on)
+        }
+    }
+
+    /// Has Claude look again in the transcript and notes for what the user says it missed; what it finds comes
+    /// back as more suggestions.
+    func lookAgain() {
+        let text = lookAgainInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, stage == .review, !lookingAgain else { return }
+        if summaryDirty { saveSummary() }
+        guard ensureSession("live") else {
+            lookAgainReply = notice ?? "\(Brain.name) is not available."
+            return
+        }
+        lookAgainInput = ""
+        lookAgainReply = nil
+        lookingAgain = true
+        chat.send(ClaudeModes.lookAgain(id.rawValue, request: text, transcript: transcriptFilePath()), tag: "lookagain", show: false)
+        model?.broadcastMeeting(self)
+    }
+
+    /// `meeting.get`'s `review`, while the meeting waits for review.
+    var reviewPayload: JSONValue {
+        guard stage == .review, let root, let doc = try? KBStore.load(id, root: root) else { return .null }
+        var review = MeetingReview(body: doc.body)
+        if hasSuggestion { review.suggestedSummary = summary }
+        review.summaryAccepted = summaryAccepted
+        review.rejectedParts = leftOutParts
+        return review.payload(proposals: inboxCards + backlogCards, rejected: unticked, useTranscript: useTranscript,
+                              keepTranscript: keepTranscript, looking: lookingAgain, reply: lookAgainReply)
+    }
+
+    /// Writes what the user accepted into the meeting file: the summary and the kept parts of what the
+    /// conversation added. The suggestions go, and the transcript stays in its own file (or is deleted).
+    private func writeAccepted(root: URL) throws {
+        let doc = try KBStore.load(id, root: root)
+        var review = MeetingReview(body: doc.body)
+        if hasSuggestion { review.suggestedSummary = summary }
+        review.summaryAccepted = summaryAccepted
+        review.rejectedParts = useTranscript ? leftOutParts : Set(review.parts.map(\.id))
+        if keepTranscript { try MeetingTranscriptFile.moveOut(id: id, root: root) } else { try MeetingTranscriptFile.remove(id: id, root: root) }
+        let body = review.filedBody(try KBStore.load(id, root: root).body)
+        try MeetingFile.update(id, root: root) { $0.body = body }
+        if !keepTranscript { transcript = [] }
+        summary = MeetingBody.section(.summary, in: body) ?? ""
+        hasSuggestion = false
+        summaryAccepted = true
         transcriptParts = []
         leftOutParts = []
     }
 
     func fileSelected() {
-        guard let model, let root else { return }
+        guard let model, let root, !filing else { return }
         if summaryDirty { saveSummary() }
         do {
-            try mergeTranscriptSummary(root: root)
-            try MeetingFile.update(id, root: root) { $0.body = MeetingBody.removing(.suggested, in: $0.body) }
+            try writeAccepted(root: root)
         } catch {
             fileErrors = ["Could not write the summary: \(error.localizedDescription)"]
             return
@@ -963,15 +1048,15 @@ final class MeetingController {
         filing = true
         fileErrors = []
         let cli = model.cli
-        let inbox = inboxCards.map { ($0.id, isTicked($0.id)) }
-        let rejectBacklog = backlogCards.filter { !isTicked($0.id) }.map(\.id)
-        let keepBacklog = backlogCards.filter { isTicked($0.id) }.map(\.id)
+        let inbox = MeetingReview.decide(inboxCards.map(\.id), rejected: unticked)
+        let (keepBacklog, rejectBacklog) = MeetingReview.decide(backlogCards.map(\.id), rejected: unticked)
         Task {
             var errors: [String] = []
-            for (entry, keep) in inbox {
-                do {
-                    if keep { _ = try await cli.approveInbox(entry) } else { try await cli.rejectInbox(entry) }
-                } catch { errors.append(error.localizedDescription) }
+            for entry in inbox.create {
+                do { _ = try await cli.approveInbox(entry) } catch { errors.append(error.localizedDescription) }
+            }
+            for entry in inbox.drop {
+                do { try await cli.rejectInbox(entry) } catch { errors.append(error.localizedDescription) }
             }
             for entry in rejectBacklog {
                 do { try await cli.rejectBacklog(entry) } catch { errors.append(error.localizedDescription) }
@@ -990,6 +1075,7 @@ final class MeetingController {
             filing = false
             model.reload()
             load()
+            model.broadcastMeeting(self)
         }
     }
 

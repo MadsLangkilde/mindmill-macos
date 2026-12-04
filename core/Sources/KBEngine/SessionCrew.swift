@@ -443,6 +443,8 @@ extension SessionHub {
         s.archived = on
         for m in members(of: s) { m.archived = on }
         save()
+        // Nothing of an incognito session is kept: archiving it is the end of it.
+        if on, s.isIncognito { delete(s) }
     }
 
     /// Asks quiet sessions that no PR or work item tracks whether their work is done, a few at a time; each asks the

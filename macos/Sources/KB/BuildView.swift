@@ -89,7 +89,7 @@ struct BuildView: View {
                         if let id = model.selectedMindmill { RemoteMyWorkPanel(id: id) } else { MyWorkView() }
                     }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                        .floatingPanel()
                         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { shownMyWorkWidth = $0 }
                 }
             } else {
@@ -175,7 +175,7 @@ private struct SidePanelLayout: Layout {
     }
 }
 
-/// The line between the session and My Work; drag it to resize My Work.
+/// The gap between the session and My Work; drag it to resize My Work.
 private struct PanelDivider: View {
     @Binding var width: Double
     /// What is on screen, which can be narrower than `width` in a small window; a drag starts from here.
@@ -184,10 +184,10 @@ private struct PanelDivider: View {
     @State private var start: Double?
 
     var body: some View {
-        Rectangle()
-            .fill(Color(nsColor: .separatorColor))
-            .frame(width: 1)
-            .overlay(Color.clear.frame(width: 8).contentShape(Rectangle()))
+        // My Work floats in its own rounded panel, so the gap beside it is the handle: nothing to draw.
+        Color.clear
+            .frame(width: 4)
+            .overlay(Color.clear.frame(width: 10).contentShape(Rectangle()))
             .onHover { inside in inside ? NSCursor.resizeLeftRight.push() : NSCursor.pop() }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { v in
@@ -207,7 +207,16 @@ struct BuildSidebar: View {
     @AppStorage("buildCollapsedLeads") private var collapsedRaw = ""
     private static let overviewTag = "overview"
 
+    /// The row picked last and when, so a click on a lead can tell picking it from clicking it again.
+    @State private var picked: (id: String, at: Date)?
+
     private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
+
+    /// A click on a lead's row: picking it unfolds it; clicking it again once picked folds or unfolds it.
+    private func leadClicked(_ id: String) {
+        let justPicked = picked.map { $0.id == id && Date().timeIntervalSince($0.at) < 0.8 } ?? false
+        if !justPicked || collapsed.contains(id) { toggle(id) }
+    }
 
     private func toggle(_ id: String) {
         var c = collapsed
@@ -255,6 +264,9 @@ struct BuildSidebar: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { if !members.isEmpty { leadClicked(s.id) } })
         }
         .tag(s.id).crewContextMenu(s)
         ForEach(members.filter { !folded || $0.crewState.needsUser }) { m in
@@ -279,7 +291,10 @@ struct BuildSidebar: View {
         return VStack(spacing: 0) {
             ListSearchField(key: .buildSessions, prompt: "Search sessions")
             List(selection: Binding(get: { model.buildSelection ?? Self.overviewTag },
-                                    set: { model.buildSelection = $0 == Self.overviewTag ? nil : $0 })) {
+                                    set: { new in
+                                        picked = (new, Date())
+                                        model.buildSelection = new == Self.overviewTag ? nil : new
+                                    })) {
                 overviewRow.tag(Self.overviewTag)
                 if model.factories.isEmpty {
                     FactorySidebarRow().tag(AppModel.factoryTag)
@@ -725,4 +740,41 @@ struct NewLeadSheet: View {
         .padding(20)
         .frame(width: 520)
     }
+}
+
+/// A panel that floats like the sidebar: rounded, inset from the window's edges, and reaching up under the toolbar so
+/// the toolbar's buttons above it sit inside it. Quieter than the sidebar: glass with no tint, or a faint fill.
+private struct FloatingPanel: ViewModifier {
+    static let radius: CGFloat = 14
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        content
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Self.radius, bottomTrailingRadius: Self.radius, style: .continuous))
+            .background(alignment: .top) {
+                backdrop(shape)
+                    .overlay(shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5))
+                    .ignoresSafeArea(.container, edges: .top)
+                    .padding(.top, 8)
+            }
+            .padding(.trailing, 8)
+            .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private func backdrop(_ shape: RoundedRectangle) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            Color.clear.glassEffect(.regular, in: shape)
+        } else {
+            shape.fill(.regularMaterial)
+        }
+        #else
+        shape.fill(.regularMaterial)
+        #endif
+    }
+}
+
+extension View {
+    fileprivate func floatingPanel() -> some View { modifier(FloatingPanel()) }
 }

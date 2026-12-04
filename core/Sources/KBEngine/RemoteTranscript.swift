@@ -70,6 +70,13 @@ public final class RemoteTranscript {
         await load()
     }
 
+    /// Saves it, or makes it incognito.
+    public func setKeeping(_ k: SessionKeeping) async throws {
+        guard let m = mindmill else { throw RemoteError.unavailable("Not connected.") }
+        _ = try await m.call("session.keeping", ["id": .string(sessionID), "keeping": .string(k.rawValue)])
+        await load()
+    }
+
     /// Stops what the session is doing now.
     public func interrupt() async throws {
         guard let m = mindmill else { throw RemoteError.unavailable("Not connected.") }

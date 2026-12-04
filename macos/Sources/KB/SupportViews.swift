@@ -34,6 +34,7 @@ struct MarkdownWebView: NSViewRepresentable {
             config.userContentController.add(WeakScriptHandler(context.coordinator), name: "height")
         }
         let view = PassThroughWebView(frame: .zero, configuration: config)
+        view.stopAutomaticInsets()
         view.passesScroll = contentHeight != nil
         view.navigationDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
@@ -90,6 +91,38 @@ final class PassThroughWebView: WKWebView {
 
     override func scrollWheel(with event: NSEvent) {
         if passesScroll { nextResponder?.scrollWheel(with: event) } else { super.scrollWheel(with: event) }
+    }
+}
+
+/// A vertical ScrollView as tall as its content up to `maxHeight`. In a short window it gives way to the views
+/// around it, down to `minHeight`, instead of pushing them and the window's ends out of sight.
+struct FittingScroll<Content: View>: View {
+    var maxHeight: CGFloat
+    var minHeight: CGFloat = 80
+    @ViewBuilder var content: Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView(.vertical) {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .frame(minHeight: min(height, minHeight), maxHeight: min(height, maxHeight))
+    }
+}
+
+extension WKWebView {
+    /// By default a web view under the window's toolbar pushes its page down by as much of it as is under the
+    /// toolbar. Inside a ScrollView that grows as it scrolls, so the page slides under the toolbar at the top and
+    /// its end is cut off at the bottom. SwiftUI already keeps it clear of the toolbar.
+    func stopAutomaticInsets() {
+        let sel = NSSelectorFromString("_setAutomaticallyAdjustsContentInsets:")
+        if responds(to: sel), let method = class_getInstanceMethod(WKWebView.self, sel) {
+            typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(method_getImplementation(method), to: Setter.self)(self, sel, false)
+        }
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) { obscuredContentInsets = NSEdgeInsetsZero }
+        #endif
     }
 }
 

@@ -21,6 +21,12 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
     public var session: String?
     /// 1, 2, 3, … per target, so builds can be told apart; nil for those from before numbers.
     public var number: Int?
+    /// The separate copy of the code it was built from (a session's worktree); nil: the project's own folder.
+    public var copy: String?
+    /// A session asked to fix this build, and how that goes.
+    public var fix: TestFix?
+    /// The build this one is the fixed version of.
+    public var fixes: String?
 
     public init(id: String = UUID().uuidString.prefix(10).lowercased(), scope: String, target: String, kind: DeliveryKind, title: String,
                 created: Date = Date(), state: State = .building) {
@@ -63,8 +69,12 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let platform { d["platform"] = .string(platform) }
         if let url { d["url"] = .string(url) }
         if let size { d["size"] = .number(Double(size)) }
+        if let fixes { d["fixes"] = .string(fixes) }
         return .object(d)
     }
+
+    /// The build or the install went wrong: something a session can fix.
+    public var wentWrong: Bool { state == .failed || (state == .sent && message != nil && kind == .apk) }
 
     public var summary: JSONValue {
         var d: [String: JSONValue] = ["id": .string(id), "scope": .string(scope), "target": .string(target), "kind": .string(phoneKind ?? kind.rawValue),
@@ -75,6 +85,8 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let message { d["message"] = .string(message) }
         if let session { d["session"] = .string(session) }
         if let number { d["number"] = .number(Double(number)) }
+        if let fixes { d["fixes"] = .string(fixes) }
+        if let fix { d["fix"] = fix.json }
         return .object(d)
     }
 

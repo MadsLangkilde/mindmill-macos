@@ -92,8 +92,10 @@ Write it from the raw notes and the answers under `## Questions` (indented `  - 
 ticked question); the user's answers go in Q&A. Tick questions the notes or transcript answer and add an
 answer line under each that has none.
 
-If the file has a `## Transcript`, keep it out of `## Summary` except to check names and numbers. Write what
-it adds as a **separate** `## Transcript summary` section, before `## Summary`: one `### <topic>` part per
+The transcript is kept apart from the notes: in the app it is its own file, `<meeting file name>.files/transcript.md`
+(older meeting files have it under `## Transcript`). Never copy it or its lines into the meeting file, and keep it out
+of the summary except to check names and numbers. Write what it adds as a **separate** `## Transcript summary`
+section, before the summary: one `### <topic>` part per
 subject discussed, a few lines or bullets each, covering what was said, decided or asked that the notes don't
 already have. Never repeat the summary and never paste transcript lines. Lines are tagged `[da]`/`[en]`: read
 each in its language and write both summaries in the language of the notes. In the app the user ticks which
@@ -123,8 +125,9 @@ app's review screen. Write each item in the scope it mainly belongs to (`--proje
 meeting's) and add `--scopes <others>` for every other scope it has specific details for, so it shows up there
 too (an Overview decision that changes Android's code gets `--scopes android`).
 
-1. The meeting file: if one exists (prepared or live in the app), write `## Summary` into it and set
-   `status: review`. Otherwise create it:
+1. The meeting file: if one exists (prepared or live in the app), write the summary into it and set
+   `status: review`. **From the app**, write it as `## Suggested summary` (before `## Summary`) and never touch
+   `## Summary`: the user accepts, edits or rejects every suggestion, and the app writes only what they accept. Otherwise create it:
    `kb new meeting --project <p> --title "<topic>" --date <date> --status review --attendees "<a, b>" --summary "<one line>" --body-stdin`
    with `## Raw notes` (the user's notes, verbatim) and `## Summary`. Use the meeting's date.
 2. Each decision → `kb inbox add --section decisions --proposed-by <meeting id> --reason "<one line>" --source <meeting id> [--supersedes <old id>] …`.

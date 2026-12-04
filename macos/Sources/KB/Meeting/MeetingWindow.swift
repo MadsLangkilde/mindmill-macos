@@ -799,13 +799,16 @@ struct SummarizingStage: View {
                 }
             } else {
                 ProgressView().controlSize(.large)
-                Text("\(Brain.name) is writing the summary").font(.title3.weight(.semibold))
-                if !c.transcript.isEmpty {
-                    Text("and, apart from it, what the transcript adds").font(.callout).foregroundStyle(.secondary)
-                }
+                Text("\(Brain.name) is writing suggestions").font(.title3.weight(.semibold))
+                Text(c.transcript.isEmpty ? "the notes and the entries to file. Nothing is saved until you review them."
+                     : "the notes, what the transcript adds, and the entries to file. Nothing is saved until you review them.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 let proposed = c.inboxCards.count + c.backlogCards.count
                 if proposed > 0 {
-                    Text("\(proposed) proposal\(proposed == 1 ? "" : "s") so far").font(.callout).foregroundStyle(.secondary)
+                    Text("\(proposed) suggestion\(proposed == 1 ? "" : "s") so far").font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -821,11 +824,14 @@ struct ReviewStage: View {
     @Environment(AppModel.self) private var model
     @Bindable var c: MeetingController
     @State private var editing: EntryID?
+    @State private var showTranscript = false
 
     var body: some View {
         let inbox = c.inboxCards
         let backlog = c.backlogCards
         VStack(spacing: 0) {
+        LookAgainBar(c: c)
+        Divider()
         HSplitView {
             VSplitView {
                 summaryPane
@@ -835,12 +841,21 @@ struct ReviewStage: View {
                         .frame(minHeight: c.transcriptParts.isEmpty ? 60 : 180, idealHeight: c.transcriptParts.isEmpty ? 60 : 300)
                 }
             }
-            .frame(minWidth: 380, idealWidth: 480)
+            .frame(minWidth: 300, idealWidth: 460)
             proposedPane(inbox: inbox, backlog: backlog)
-                .frame(minWidth: 380, idealWidth: 460)
+                .frame(minWidth: 300, idealWidth: 440)
+            if showTranscript {
+                TranscriptReader(lines: c.transcriptLines, onClose: { showTranscript = false })
+                    .frame(minWidth: 260, idealWidth: 340)
+            }
         }
         Divider()
             HStack(spacing: 12) {
+                if !c.transcript.isEmpty {
+                    Toggle(isOn: $showTranscript) { Label("Transcript", systemImage: "waveform") }
+                        .toggleStyle(.button)
+                        .help("Read the transcript beside the suggestions, to see whether something was missed")
+                }
                 if !c.fileErrors.isEmpty {
                     Label(c.fileErrors.joined(separator: " · "), systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -849,16 +864,17 @@ struct ReviewStage: View {
                         .textSelection(.enabled)
                 } else {
                     let keep = (inbox + backlog).filter { c.isTicked($0.id) }.count
-                    Text("Ticked inbox entries are approved, unticked ones rejected. Ticked backlog items are offered for creating next, with sprint and assignee; unticked ones are rejected. \(keep) ticked.")
+                    Text("Only what is ticked is created. \(keep) of \(inbox.count + backlog.count) suggested entries ticked; ticked backlog items are offered for creating next, with sprint and assignee.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 if c.filing { ProgressView().controlSize(.small) }
                 Button {
                     c.fileSelected()
                 } label: {
-                    Label("File Selected", systemImage: "tray.and.arrow.down.fill")
+                    Label("File Accepted", systemImage: "tray.and.arrow.down.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -877,7 +893,13 @@ struct ReviewStage: View {
     private var summaryPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Summary").font(.headline)
+                if c.hasSuggestion {
+                    Toggle(isOn: $c.summaryAccepted) { Text("Suggested notes").font(.headline) }
+                        .toggleStyle(.checkbox)
+                        .help("Ticked: these become the meeting's summary when you file it. Unticked: nothing is written.")
+                } else {
+                    Text("Summary").font(.headline)
+                }
                 if !c.transcriptParts.isEmpty { Text("from your notes").foregroundStyle(.secondary) }
                 Spacer()
                 if c.summaryDirty {
@@ -894,6 +916,13 @@ struct ReviewStage: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
             Divider()
+            if c.hasSuggestion, !c.summaryAccepted {
+                Text("Left out: filing writes no summary from these.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+            }
             if c.summaryEditing {
                 TextEditor(text: Binding(get: { c.summary }, set: { c.summary = $0; c.summaryDirty = true }))
                     .font(.system(size: 13, design: .monospaced))
@@ -915,7 +944,7 @@ struct ReviewStage: View {
     private func proposedPane(inbox: [KBEntry], backlog: [KBEntry]) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Proposed").font(.headline)
+                Text("Suggested entries").font(.headline)
                 Text("\(inbox.count + backlog.count)").foregroundStyle(.secondary)
                 Spacer()
                 if let n = c.proposedCount, n != inbox.count + backlog.count {
@@ -926,8 +955,8 @@ struct ReviewStage: View {
             .padding(.vertical, 10)
             Divider()
             if inbox.isEmpty && backlog.isEmpty {
-                ListEmptyState(title: "Nothing proposed", systemImage: "tray",
-                               message: "Filing only sets the meeting to filed.")
+                ListEmptyState(title: "Nothing suggested", systemImage: "tray",
+                               message: "Ask \(Brain.name) to look again above if something is missing.")
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -968,7 +997,7 @@ struct TranscriptPartsPane: View {
         let kept = c.keptParts.count
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Label("From the transcript", systemImage: "waveform").font(.headline)
+                Label("From the conversation", systemImage: "waveform").font(.headline)
                 if !parts.isEmpty {
                     Text(c.useTranscript ? "\(kept) of \(parts.count) kept" : "left out").foregroundStyle(.secondary)
                 }
@@ -986,7 +1015,7 @@ struct TranscriptPartsPane: View {
             if !parts.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("What was said that your notes don't have. Kept parts are added to the summary under “From the conversation” when you file.")
+                        Text("What was said that your notes don't have, in short. Ticked parts are added to the summary under “From the conversation” when you file; the transcript itself never is.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -999,12 +1028,12 @@ struct TranscriptPartsPane: View {
                 .disabled(!c.useTranscript)
                 .opacity(c.useTranscript ? 1 : 0.5)
             }
-            Toggle("Keep the full transcript in the meeting file", isOn: $c.keepTranscript)
+            Toggle("Keep the transcript, apart from the notes", isOn: $c.keepTranscript)
                 .toggleStyle(.checkbox)
                 .font(.caption)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 8)
-                .help("Off: the transcript lines are deleted from the file when you file the meeting")
+                .help("Off: the transcript is deleted when you file the meeting")
         }
     }
 }
@@ -1012,30 +1041,96 @@ struct TranscriptPartsPane: View {
 struct TranscriptPartCard: View {
     @Bindable var c: MeetingController
     let part: TranscriptSummary.Part
+    @State private var editing = false
+    @State private var title = ""
+    @State private var text = ""
 
     var body: some View {
         let kept = !c.leftOutParts.contains(part.id)
         HStack(alignment: .top, spacing: 10) {
-            Toggle("", isOn: Binding(get: { kept }, set: { on in
-                if on { c.leftOutParts.remove(part.id) } else { c.leftOutParts.insert(part.id) }
-            }))
+            Toggle("", isOn: Binding(get: { kept }, set: { c.setAccepted(.part(part.id), $0) }))
             .toggleStyle(.checkbox)
             .labelsHidden()
             VStack(alignment: .leading, spacing: 4) {
-                if !part.title.isEmpty {
-                    Text(part.title).font(.callout.weight(.semibold)).strikethrough(!kept)
+                if editing {
+                    TextField("Topic", text: $title).textFieldStyle(.roundedBorder)
+                    TextEditor(text: $text)
+                        .font(.callout)
+                        .frame(minHeight: 90)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { editing = false }
+                        Button("Save") {
+                            c.editPart(part.id, title: title, body: text)
+                            editing = false
+                        }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .controlSize(.small)
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        if !part.title.isEmpty {
+                            Text(part.title).font(.callout.weight(.semibold)).strikethrough(!kept)
+                        }
+                        Spacer(minLength: 4)
+                        Button("Edit") {
+                            title = part.title
+                            text = part.body
+                            editing = true
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                    }
+                    Text(InlineMarkdown.attributed(part.body))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(InlineMarkdown.attributed(part.body))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(10)
         .background(Color.secondary.opacity(kept ? 0.07 : 0.03), in: RoundedRectangle(cornerRadius: 8))
-        .opacity(kept ? 1 : 0.6)
+        .opacity(kept || editing ? 1 : 0.6)
+    }
+}
+
+/// At review: ask the brain to look again in the transcript and notes for something it missed.
+struct LookAgainBar: View {
+    @Bindable var c: MeetingController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("Missed something? e.g. add what we said about pricing", text: $c.lookAgainInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { c.lookAgain() }
+                    .disabled(c.lookingAgain)
+                if c.lookingAgain { ProgressView().controlSize(.small) }
+                Button("Look Again") { c.lookAgain() }
+                    .disabled(c.lookingAgain || c.lookAgainInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("\(Brain.name) looks in the transcript and your notes again and adds what it finds as suggestions")
+            }
+            if c.lookingAgain {
+                Text("\(Brain.name) is looking again…").font(.caption).foregroundStyle(.secondary)
+            } else if let reply = c.lookAgainReply {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "sparkles").foregroundStyle(.secondary)
+                    Text(reply).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { c.lookAgainReply = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Close")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 
@@ -1138,6 +1233,7 @@ struct InlineEntryEditor: View {
 struct FiledStage: View {
     @Environment(AppModel.self) private var model
     let c: MeetingController
+    @State private var showTranscript = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1148,6 +1244,11 @@ struct FiledStage: View {
                     Text("The meeting and its approved entries are in \(c.projectTitle).").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !c.transcript.isEmpty {
+                    Toggle(isOn: $showTranscript) { Label("Transcript", systemImage: "waveform") }
+                        .toggleStyle(.button)
+                        .help("Read the transcript; it is kept apart from the notes")
+                }
                 Button("Open in Mindmill") { model.openLink(c.id.rawValue) }
                 Button {
                     c.startMeeting()
@@ -1176,15 +1277,24 @@ struct FiledStage: View {
                 .background(Color.orange.opacity(0.08))
                 Divider()
             }
-            if c.summary.isEmpty {
-                ListEmptyState(title: "No summary", systemImage: "doc.text", message: "Add Notes reopens the meeting; Done summarizes all notes again.")
-            } else {
-                MarkdownWebView(
-                    html: MarkdownRenderer.page(body: MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter).render(c.summary),
-                                                accentHex: NSColor.controlAccentColor.hexString),
-                    baseURL: c.id.fileURL(root: model.rootURL).deletingLastPathComponent(),
-                    onLink: { model.openLink($0) }
-                )
+            HSplitView {
+                Group {
+                    if c.summary.isEmpty {
+                        ListEmptyState(title: "No summary", systemImage: "doc.text", message: "Add Notes reopens the meeting; Done summarizes all notes again.")
+                    } else {
+                        MarkdownWebView(
+                            html: MarkdownRenderer.page(body: MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter).render(c.summary),
+                                                        accentHex: NSColor.controlAccentColor.hexString),
+                            baseURL: c.id.fileURL(root: model.rootURL).deletingLastPathComponent(),
+                            onLink: { model.openLink($0) }
+                        )
+                    }
+                }
+                .frame(minWidth: 300, maxHeight: .infinity, alignment: .top)
+                if showTranscript {
+                    TranscriptReader(lines: c.transcriptLines, onClose: { showTranscript = false })
+                        .frame(minWidth: 260, idealWidth: 340)
+                }
             }
         }
     }

@@ -59,6 +59,8 @@ public final class TestRunner {
     public weak var platform: TestPlatform?
     /// A session or factory reached a checkpoint, and testing isn't set up: the host offers it under the session.
     public var onAskToSetUp: ((WorkSession) -> Void)?
+    /// Whether a session can be started to fix a build; nil: whether this machine has Claude.
+    var brainAvailable: (() -> Bool)?
 
     unowned let engine: MindmillEngine
 
@@ -361,9 +363,10 @@ public final class TestRunner {
 
     // MARK: Sessions and factories
 
-    /// A session finished a turn: deliver when the plan says every checkpoint and it changed files, at most every
-    /// 15 minutes per session.
+    /// A session finished a turn: build the fix it was asked for, else deliver when the plan says every checkpoint and
+    /// it changed files, at most every 15 minutes per session.
     public func afterTurn(_ s: WorkSession) {
+        if fixTurnEnded(s) { return }
         guard s.space == .build, let scope = s.project, s.editedFiles else { return }
         let plan = center.store[scope]
         guard plan.isSetUp, plan.deliverWhen != .onRequest else { return }
@@ -399,6 +402,114 @@ public final class TestRunner {
         center.edit(scope) { $0.suggestions.append(suggestion) }
         engine.report("A session suggested a change to testing. See Test in Build.")
         return true
+    }
+
+    // MARK: Fixing a build
+
+    /// Asks a Build session to fix a build that failed or wouldn't install (or, with `note`, one that is wrong in
+    /// another way): the session whose version it was goes on, unless `newSession` or it is gone; else a new one
+    /// starts in the copy of the code the build came from. When it finishes, `afterTurn` builds and delivers the
+    /// fixed version the same way.
+    @discardableResult
+    public func fix(_ deliveryID: String, note: String? = nil, newSession: Bool = false, show: Bool = false) throws
+        -> (session: WorkSession, continued: Bool) {
+        guard var d = center.deliveries.first(where: { $0.id == deliveryID }) else { throw ActionError("That build is gone.") }
+        guard d.state != .building else { throw ActionError("It's still building. Wait for it first.") }
+        let note = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let said = note.flatMap { $0.isEmpty ? nil : $0 }
+        guard d.wentWrong || said != nil else { throw ActionError("That build worked. Say what's wrong with it.") }
+        guard brainAvailable?() ?? (engine.claudeExecutable != nil) else { throw ActionError(engine.claudeMissingExplanation) }
+        let target = center.store[d.scope].target(d.target)
+        let title = target?.title ?? d.title
+        let folder = d.copy ?? target.map { directory($0).path }
+        let prompt = TestFix.prompt(target: title, delivery: d, log: center.log(d.id), folder: folder, note: said)
+        let installing = d.state != .failed && d.wentWrong
+        let display = (d.state == .failed ? "Fix the failed build" : installing ? "Fix installing the build" : "Fix the build")
+            + " of \(title) (\(d.label()))." + (said.map { "\n\n\($0)" } ?? "")
+        let hub = engine.sessions
+        hub.loadIfNeeded()
+        let s: WorkSession
+        let continued: Bool
+        if !newSession, let own = hub.session(d.session), own.space == .build, !hub.isArchived(own) {
+            s = own
+            continued = true
+            hub.send(prompt, in: s, display: display)
+            if show { hub.show(s) }
+        } else {
+            s = hub.newSession(title: TestFix.title(target: title, installing: installing), project: d.scope, message: nil,
+                               show: show, space: .build, workingDirectory: d.copy.map { URL(fileURLWithPath: $0) })
+            if let copy = d.copy { s.folders.append(copy) }
+            hub.send(prompt, in: s, display: display)
+            continued = false
+        }
+        d.fix = TestFix(session: s.id, note: said)
+        center.update(d)
+        return (s, continued)
+    }
+
+    /// The fixing session finished a turn: build the fixed version, unless it asked the user something.
+    @discardableResult
+    func fixTurnEnded(_ s: WorkSession) -> Bool {
+        let mine = center.deliveries.filter { $0.fix?.session == s.id }
+        // Its own `kb test deliver` is building the fixed version already.
+        if mine.contains(where: { $0.fix?.state == .building }) { return true }
+        let pending = mine.filter { $0.fix?.pending == true }
+        guard !pending.isEmpty else { return false }
+        // Asked to put its question as options, it goes on: the turn after that decides.
+        guard !s.chat.isBusy else { return true }
+        for var d in pending {
+            switch TestFix.afterTurn(d.fix, needsUser: s.crewState.needsUser) {
+            case .nothing: continue
+            case .waitForUser:
+                d.fix?.state = .needsYou
+                center.update(d)
+            case .build:
+                let id = d.id
+                Task { await buildFix(id) }
+            }
+        }
+        return true
+    }
+
+    /// Builds the fixed version of a delivery from its fixing session, after any build of the target already running
+    /// (often the session's own `kb test deliver`, which then counts as the fixed version).
+    @discardableResult
+    func buildFix(_ id: String) async -> TestDelivery? {
+        func waiting() -> TestDelivery? { center.deliveries.first { $0.id == id && $0.fix?.pending == true } }
+        guard let first = waiting() else { return nil }
+        for _ in 0..<540 where center.working[first.target] != nil { try? await Task.sleep(for: .seconds(5)) }
+        guard let d = waiting(), let fix = d.fix else { return nil }
+        return await deliver(scope: d.scope, targetID: d.target, session: fix.session, fixing: d.id)
+    }
+
+    /// How a fix goes now, and the title of its session.
+    public func fixStatus(_ fix: TestFix) -> (state: TestFix.State, title: String?) {
+        let s = engine.sessions.session(fix.session)
+        let busy = s.map { $0.chat.isBusy || $0.limitStopped || !$0.inbox.isEmpty } ?? false
+        let state = TestFix.live(fix.state, sessionExists: s != nil, busy: busy, needsUser: s?.crewState.needsUser ?? false)
+        return (state, s.map { SessionTitle.split($0.title).text })
+    }
+
+    func fixJSON(_ fix: TestFix) -> JSONValue {
+        let (state, title) = fixStatus(fix)
+        guard case .object(var o) = fix.json else { return fix.json }
+        o["state"] = .string(state.rawValue)
+        if let title { o["title"] = .string(title) }
+        return .object(o)
+    }
+
+    /// The build a delivery is the fixed version of: the one named, else one its session was asked to fix.
+    private func fixedBuild(_ named: String?, session: String?, target: String) -> String? {
+        if let named { return named }
+        guard let session else { return nil }
+        return center.deliveries.first { $0.target == target && $0.fix?.session == session && $0.fix?.pending == true }?.id
+    }
+
+    private func linkFix(_ fixes: String, to next: TestDelivery) {
+        guard var old = center.deliveries.first(where: { $0.id == fixes }), old.fix != nil else { return }
+        old.fix?.next = next.id
+        old.fix?.state = next.state == .building ? .building : next.state == .failed ? .failed : .fixed
+        center.update(old)
     }
 
     // MARK: Delivering
@@ -459,8 +570,10 @@ public final class TestRunner {
 
     /// Builds, tests and delivers one target as its method says, then sends the phone a review card.
     @discardableResult
-    public func deliver(scope: String, targetID: String, session: String? = nil, factory: String? = nil, workItem: Int? = nil) async -> TestDelivery? {
+    public func deliver(scope: String, targetID: String, session: String? = nil, factory: String? = nil, workItem: Int? = nil,
+                        fixing: String? = nil) async -> TestDelivery? {
         guard var t = center.store[scope].target(targetID), center.working[targetID] == nil else { return nil }
+        center.working[targetID] = "Starting…"
         // A session's delivery builds the version in its own copy of the code, when it has one.
         let copy = await sessionCopy(session, repo: t.repo)
         if let copy { t.repo = copy.path }
@@ -470,7 +583,11 @@ public final class TestRunner {
         var d = TestDelivery(scope: scope, target: t.id, kind: method.kind,
                              title: t.title + (copy.flatMap { $0.branch }.map { " · \($0)" } ?? ""))
         d.session = session
-        center.update(d)
+        d.copy = copy?.path
+        d.fixes = fixedBuild(fixing, session: session, target: targetID)
+        d = center.update(d)
+        if let fixes = d.fixes { linkFix(fixes, to: d) }
+        defer { if let fixes = d.fixes { linkFix(fixes, to: d) } }
         let dir = center.folder(d.id)
         let cwd = directory(t)
         let env = environment
@@ -502,6 +619,7 @@ public final class TestRunner {
             if center.store[scope].deliverWhen == .whenTestsPass, tests?.ok == false {
                 d.state = .failed
                 d.message = "The tests failed, so nothing was delivered."
+                    + ((XcodeSchemes.firstError(log) ?? tests?.lines.first).map { " First failure: \($0)" } ?? "")
                 center.update(d)
                 await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
                                      factory: factory, workItem: workItem, note: d.message)
@@ -554,8 +672,18 @@ public final class TestRunner {
             }
 
         case .preview:
-            step("Running the tests…")
-            await buildPreview(t, dir: dir, run: { await run($0, timeout: $1) }, tests: &tests)
+            step("Building and testing…")
+            let built = await buildPreview(t, dir: dir, run: { await run($0, timeout: $1) }, tests: &tests)
+            if !built {
+                d.state = .failed
+                d.message = "The build failed; its preview shows the output."
+                    + (XcodeSchemes.firstError(log).map { " " + $0.prefix(1).uppercased() + $0.dropFirst() } ?? "")
+                center.update(d)
+                engine.report(d.message ?? "")
+                await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
+                                     factory: factory, workItem: workItem, note: d.message)
+                return d
+            }
 
         case .iosDevice, .iosLink, .testflight:
             guard let platform else { return failed(&d, unavailable(t, method: methodID) ?? "This machine can't build it.") }
@@ -588,12 +716,15 @@ public final class TestRunner {
 
     // MARK: Previews
 
+    /// Writes the preview page; false when its build command failed.
     private func buildPreview(_ t: TestTarget, dir: URL, run: (String, TimeInterval) async -> TestShell.Result,
-                              tests: inout TestRunSummary?) async {
+                              tests: inout TestRunSummary?) async -> Bool {
         let subtitle = "\(t.type.title) · \(Date().formatted(date: .abbreviated, time: .shortened))"
         var sections: [(title: String, text: String)] = []
+        var built = true
         if let build = t.buildCommand, !build.isEmpty {
             let r = await run(build, 1800)
+            built = r.code == 0
             sections.append(("Build output", r.output))
         }
         if let cmd = t.testCommand, !cmd.isEmpty {
@@ -624,6 +755,7 @@ public final class TestRunner {
             html = PreviewPages.report(title: t.title, subtitle: subtitle, tests: tests, sections: sections, series: series)
         }
         try? html.write(to: dir.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        return built
     }
 
     /// Test reports the project wrote (JUnit XML and the like), newest first.
@@ -909,6 +1041,8 @@ public final class TestRunner {
                 "deliveries": .array(center.deliveries.filter { $0.scope == scope && $0.phoneKind != nil }.prefix(15).map { d in
                     guard case .object(var o) = d.summary else { return d.summary }
                     o["hasLog"] = .bool(center.hasLog(d.id))
+                    if d.state == .building, let step = center.working[d.target] { o["step"] = .string(step) }
+                    if let fix = d.fix { o["fix"] = fixJSON(fix) }
                     return .object(o)
                 })]
     }
@@ -933,8 +1067,8 @@ public final class TestRunner {
 
     /// Registers the testing methods and actions; `engine.tests` (and its saved state) is only read when one is called.
     static func register(on engine: MindmillEngine) {
-        engine.methods.register(["test.status", "test.download", "test.installed", "test.send", "test.log", "test.sources", "preview.get",
-                                 "review.list", "review.respond"]) { method in
+        engine.methods.register(["test.status", "test.download", "test.installed", "test.send", "test.log", "test.sources", "test.fix",
+                                 "preview.get", "review.list", "review.respond"]) { method in
             { [unowned engine] client, p in try await engine.tests.call(method, p, from: client) }
         }
         let a = engine.actions
@@ -960,10 +1094,34 @@ public final class TestRunner {
         a.register("test.deliver") { [unowned engine] p in
             let scope = try engine.scopeParam(p)
             guard let target = p["target"]?.string else { throw ActionError("Which target?") }
-            guard let d = await engine.tests.deliver(scope: scope, targetID: target, session: p["session"]?.string) else {
-                throw ActionError("The delivery didn't work; see Test on the \(engine.platform.machineWord).")
+            let tests = engine.tests
+            guard let t = tests.center.store[scope].target(target) else {
+                throw ActionError("\(engine.index.project(scope)?.title ?? scope) has no test target \(target). Look for targets again under Test.")
+            }
+            if let now = tests.center.working[target] {
+                throw ActionError("\(t.title) is already building (\(now.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "…")))). Its build shows under Test; ask again when it's done.")
+            }
+            guard let d = await tests.deliver(scope: scope, targetID: target, session: p["session"]?.string) else {
+                throw ActionError("\(t.title) is already building. Its build shows under Test.")
             }
             return ActionResult(d.state == .failed ? (d.message ?? "The delivery failed.") : "Delivered \(d.title).", data: .from(d))
+        }
+        a.register("test.fix") { [unowned engine] p in
+            let tests = engine.tests
+            let id: String
+            if let given = p["delivery"]?.string {
+                id = given
+            } else {
+                let scope = try engine.scopeParam(p)
+                let said = p["text"]?.string?.isEmpty == false
+                guard let latest = tests.center.deliveries.first(where: { $0.scope == scope && $0.state != .building }),
+                      latest.wentWrong || said else { throw ActionError("The last test build worked. Say what's wrong with it.") }
+                id = latest.id
+            }
+            let r = try tests.fix(id, note: p["text"]?.string, newSession: p["new"]?.bool ?? false)
+            return ActionResult(tests.fixSpeech(r.session, continued: r.continued),
+                                data: ["session": .string(r.session.id), "title": .string(SessionTitle.split(r.session.title).text),
+                                       "continued": .bool(r.continued)])
         }
         a.register("test.server.stop") { [unowned engine] p in
             guard let id = p["id"]?.string, engine.tests.center.servers[id] != nil else { throw ActionError("That server isn't running.") }
@@ -1032,6 +1190,17 @@ public final class TestRunner {
             }
             return ["mime": .string(DeliveryFiles.mime(path)), "base64": .string(data.base64EncodedString())]
 
+        case "test.fix":
+            guard let id = p["delivery"]?.string else { throw RemoteError.badParams("delivery") }
+            guard center.deliveries.contains(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
+            do {
+                let r = try fix(id, note: p["text"]?.string, newSession: p["new"]?.bool ?? false)
+                return ["session": .string(r.session.id), "title": .string(SessionTitle.split(r.session.title).text),
+                        "continued": .bool(r.continued), "speech": .string(fixSpeech(r.session, continued: r.continued))]
+            } catch let e as ActionError {
+                throw RemoteError(code: "failed", message: e.message)
+            }
+
         case "review.list":
             let scope = p["scope"]?.string
             return ["cards": .array(center.cards.filter { scope == nil || $0.scope == scope }.prefix(30).map(\.json))]
@@ -1043,6 +1212,12 @@ public final class TestRunner {
         default:
             throw RemoteError(code: "unknown_method", message: "Mindmill on this \(engine.platform.machineWord) doesn't know \(method). Update it.")
         }
+    }
+
+    public func fixSpeech(_ s: WorkSession, continued: Bool) -> String {
+        let title = SessionTitle.split(s.title).text
+        return (continued ? "Asked “\(title)” to fix it." : "Started “\(title)” to fix it.")
+            + " When it's done, Mindmill builds it again and sends you the new version."
     }
 
     /// The backend preview's "try this call": the engine makes it against the target's local service.

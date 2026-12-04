@@ -83,10 +83,13 @@ public final class TestCenter {
         return url
     }
 
-    public func update(_ d: TestDelivery) {
+    /// Adds a delivery or replaces it, keeping the build number it was given; returns it as kept.
+    @discardableResult
+    public func update(_ d: TestDelivery) -> TestDelivery {
         if let i = deliveries.firstIndex(where: { $0.id == d.id }) {
+            let number = deliveries[i].number
             deliveries[i] = d
-            deliveries[i].number = deliveries[i].number ?? d.number
+            deliveries[i].number = d.number ?? number
         } else {
             var d = d
             if d.number == nil {
@@ -102,6 +105,7 @@ public final class TestCenter {
             deliveries = Array(deliveries.prefix(40))
         }
         saveHistory()
+        return deliveries.first { $0.id == d.id } ?? d
     }
 
     public func add(_ card: TestReviewCard) {

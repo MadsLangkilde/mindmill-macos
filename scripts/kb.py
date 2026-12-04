@@ -3689,7 +3689,8 @@ def closed_pr_brief(pr: dict, now: dt.datetime, days: int = 7) -> dict | None:
     if pr.get("status") not in ("completed", "abandoned") or (now - when).days >= days:
         return None
     return {"id": pr["pullRequestId"], "title": pr.get("title", ""), "status": pr["status"], "closed": closed,
-            "repo": (pr.get("repository") or {}).get("name", ""), "work_items": []}
+            "repo": (pr.get("repository") or {}).get("name", ""), "work_items": [],
+            "source": pr.get("sourceRefName", ""), "target": pr.get("targetRefName", "")}
 
 
 def scope_repo_path(owners, repo: str) -> Path | None:
@@ -6813,6 +6814,9 @@ def delete_entry(root: Path, target: Entry, dry_run: bool = False) -> list[str]:
         e.fields = [(k, v) for k, v in e.fields if v not in ("", [], None)]
         e.save()
     target.path.unlink()
+    if companion_files(target.path).is_dir():
+        import shutil
+        shutil.rmtree(companion_files(target.path), ignore_errors=True)
     share_sync(root, target.project)
     return [line for _, _, line in plan]
 
@@ -6843,12 +6847,24 @@ def cmd_move(a) -> int:
             and known[x]["project"] == known[a.project]["project"]]
     target.fields = [(k, v) for k, v in target.fields if k not in ("project_guessed", "scopes")]
     target.fields += scopes_field([a.project, *kept])
-    write_atomic(dest, render_entry(target.fields, target.body))
+    body = target.body
+    files = companion_files(target.path)
+    if files.is_dir() and dest.stem != target.path.stem:
+        body = body.replace(f"{files.name}/", f"{companion_files(dest).name}/")
+    write_atomic(dest, render_entry(target.fields, body))
+    if files.is_dir():
+        import shutil
+        shutil.move(str(files), str(companion_files(dest)))
     target.path.unlink()
     share_sync(root, target.project)
     print(new_id)
     print(dest)
     return 0
+
+
+def companion_files(entry_path: Path) -> Path:
+    """`<file name>.files/` beside an entry: a meeting's materials and its transcript, which go where it goes."""
+    return entry_path.with_name(entry_path.stem + ".files")
 
 
 # ---------------------------------------------------------------- reminders

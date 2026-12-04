@@ -140,15 +140,33 @@ extension MindmillEngine {
         }
         if let origin = PlanSessions.origin(about: s.about) { o["origin"] = .string(origin) }
         if s.role == .member, let lead = s.parentID { o["lead"] = .string(lead) }
+        if let k = s.keeping { o["keeping"] = .string(k.rawValue) }
         if s.space == .build, let (f, t) = factories.task(forSession: s.id) {
             o["factory"] = ["id": .string(f.id), "name": .string(f.name), "workItem": .number(Double(t.workItem))]
         }
         if !archived, let why = waitsFor(s) { o["waitsFor"] = .string(why) }
         if s.space == .build, let l = sessions.landing(s) { o["landing"] = LandingTracker.json(l) }
+        if s.space == .build, let p = s.prOutcome { o["prOutcome"] = Self.prOutcomeJSON(p, asks: sessions.prOffer(s) != nil) }
         if s.limitStopped {
             o["limitStopped"] = true
             if let l = usage.limit { o["resumesAt"] = .number(l.resumeAt.timeIntervalSince1970) }
         }
+        return .object(o)
+    }
+
+    /// `prOutcome` of `sessions.list` items (remote-api.md).
+    static func prOutcomeJSON(_ p: PROutcome, asks: Bool) -> JSONValue {
+        var o: [String: JSONValue] = [
+            "number": .number(Double(p.number)), "state": .string(p.kind.rawValue), "base": .string(p.base), "main": .string(p.main),
+            "inMain": .bool(p.inMain), "mine": .bool(p.mine), "text": .string(p.text), "at": .number(p.at.timeIntervalSince1970),
+            "asks": .bool(asks), "cleanUp": .bool(p.offersCleanup),
+        ]
+        if !p.url.isEmpty { o["url"] = .string(p.url) }
+        if asks {
+            o["question"] = .string(p.question)
+            o["detail"] = .string(p.offerDetail)
+        }
+        if let a = p.answer { o["answer"] = .string(a.rawValue) }
         return .object(o)
     }
 
@@ -234,10 +252,20 @@ extension MindmillEngine {
             let items = s.chat.items.dropFirst(since).map(Self.itemJSON)
             return ["session": sessionJSON(s), "items": .array(items), "count": .number(Double(s.chat.items.count)),
                     "denials": .array(s.chat.denials.map(JSONValue.string)),
-                    "suggestions": .array(suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON))]
+                    "suggestions": .array(s.isIncognito ? [] : suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON))]
         }
 
         m.register("usage.get") { [unowned self] _, _ in usage.json() }
+
+        m.register("session.keeping") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string),
+                  let k = p["keeping"]?.string.flatMap(SessionKeeping.init(rawValue:)), k != .undecided else {
+                throw RemoteError.badParams("id and keeping (saved or incognito)")
+            }
+            sessions.setKeeping(s, k)
+            return ["keeping": .string(k.rawValue)]
+        }
 
         m.register("session.send") { [unowned self] _, p in
             sessions.loadIfNeeded()
@@ -279,6 +307,16 @@ extension MindmillEngine {
                 throw RemoteError.notFound("No such session")
             }
             return ["archived": .bool(on)]
+        }
+
+        m.register("session.prAnswer") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string), s.prOutcome != nil,
+                  let answer = p["answer"]?.string.flatMap(PROutcome.Answer.init(rawValue:)) else {
+                throw RemoteError.badParams("id of a session whose pull request merged or closed, and answer (archive, cleanUp or keep)")
+            }
+            let text = await sessions.answerPROutcome(s, answer)
+            return ["answer": .string(answer.rawValue), "text": .string(text), "archived": .bool(sessions.sessionArchived(s))]
         }
 
         m.register("assistant.open") { [unowned self] _, p in
