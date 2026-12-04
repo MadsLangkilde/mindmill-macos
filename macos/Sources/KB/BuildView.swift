@@ -85,7 +85,9 @@ struct BuildView: View {
                 SidePanelLayout(preferred: myWorkWidth, mainMin: Self.minSessionWidth) {
                     detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                     PanelDivider(width: $myWorkWidth, shown: shownMyWorkWidth, range: 200...620)
-                    MyWorkView()
+                    Group {
+                        if let id = model.selectedMindmill { RemoteMyWorkPanel(id: id) } else { MyWorkView() }
+                    }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
                         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { shownMyWorkWidth = $0 }
@@ -121,7 +123,9 @@ struct BuildView: View {
 
     @ViewBuilder private var detailContent: some View {
         if let id = model.selectedMindmill {
-            if let f = model.remoteSelection?.factory {
+            if let s = model.remoteSessionSelection, let m = model.links.mindmills[id] {
+                RemoteSessionView(mindmill: m, sessionID: s).id(id + "/" + s)
+            } else if let f = model.remoteSelection?.factory {
                 RemoteFactoryView(mindmillID: id, factoryID: f).id(id + "/" + f)
             } else {
                 RemoteMindmillView(id: id).id(id)

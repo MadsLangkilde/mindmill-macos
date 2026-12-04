@@ -156,6 +156,8 @@ A guest may call only these; anything else fails with **`forbidden`** (and a fac
 
 Events a guest gets: `factory.changed` (factories they can see), `factories.changed` (what they may see or do
 changed: ask `factories.shared` again) and `join.decided`. Never the owner's other events, and no pushes.
+The owner's own Mindmill on another computer (marked "It's me") may call every method a phone may, and gets the
+events phones get for every platform (Macs from 2026-12-03 on; earlier ones send it none, so it asks again now and then).
 What a guest does to a factory goes into its history with their name and device.
 
 ### Coupling factories

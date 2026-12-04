@@ -572,12 +572,15 @@ struct FactoryCouplingLine: View {
 struct RemoteBuildSidebar: View {
     @Environment(AppModel.self) private var model
     let id: String
+    @State private var newSession = false
 
     var body: some View {
         let m = model.links.mindmills[id]
         let link = m?.link ?? model.links.all.first { $0.id == id }
         let shared = m?.factories ?? []
-        let factories = shared.filter { f in model.remoteScope.map { s in f.scopes.contains { $0.id == s } } ?? true }
+        let visible = model.remoteVisibleScopes(m)
+        let factories = shared.filter { f in visible.map { v in f.scopes.contains { v.contains($0.id) } } ?? true }
+        let sessions = m.map { RemoteSession.listed($0.sessions, space: "build", scopes: visible) } ?? []
         VStack(spacing: 0) {
             List(selection: Binding(get: { model.buildSelection }, set: { model.buildSelection = $0 ?? AppModel.remoteTag + id })) {
                 HStack(spacing: 8) {
@@ -610,19 +613,43 @@ struct RemoteBuildSidebar: View {
                             .tag(AppModel.remoteTag + id + "/" + f.id)
                         }
                     }
+                    if m?.youAreOwner == true {
+                        Section("Sessions · \(sessions.count)") {
+                            if sessions.isEmpty {
+                                Text(m?.remoteIndex == nil ? "Loading…" : "No Build sessions here.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            ForEach(sessions) { s in
+                                RemoteSessionRow(session: s)
+                                    .tag(AppModel.remoteTag + id + "/" + AppModel.remoteSessionPrefix + s.id)
+                            }
+                        }
+                    }
                 }
             }
             .listStyle(.sidebar)
             Divider()
             HStack {
-                Button { model.selectMindmill(nil) } label: {
-                    Label("Back to This Mac", systemImage: "desktopcomputer")
+                if let m, m.youAreOwner, m.state == .admitted {
+                    Button { newSession = true } label: { Label("New Session…", systemImage: "plus.circle") }
+                    Spacer()
+                    Button { model.selectMindmill(nil) } label: { Image(systemName: "desktopcomputer") }
+                        .help("Back to this Mac")
+                } else {
+                    Button { model.selectMindmill(nil) } label: {
+                        Label("Back to This Mac", systemImage: "desktopcomputer")
+                    }
+                    Spacer()
                 }
-                Spacer()
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+        }
+        .sheet(isPresented: $newSession) {
+            if let m {
+                NewRemoteSessionSheet(mindmill: m, space: "build") { sid in model.showRemoteSession(id, session: sid) }
+            }
         }
     }
 

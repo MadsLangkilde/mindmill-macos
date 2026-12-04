@@ -5,13 +5,14 @@ import SwiftUI
 extension AppModel {
     /// Shows this Mac's Mindmill (nil) or another one's, connecting to it if it isn't yet.
     func selectMindmill(_ id: String?) {
+        // Picked again while not connected (refused, or the connection dropped): try again.
+        if let id, let link = links.all.first(where: { $0.id == id }), links.mindmills[id]?.state != .admitted {
+            links.connect(link)
+        }
         guard id != selectedMindmill else { return }
         selectedMindmill = id
         remoteScope = nil
         if let id {
-            if let link = links.all.first(where: { $0.id == id }), links.mindmills[id]?.state != .admitted {
-                links.connect(link)
-            }
             buildSelection = Self.remoteTag + id
         } else if remoteSelection != nil {
             buildSelection = nil
@@ -156,7 +157,43 @@ struct ScopeSwitcher: View {
 
     // MARK: Another Mindmill
 
+    @ViewBuilder
     private func remote(_ id: String) -> some View {
+        if let index = model.links.mindmills[id]?.remoteIndex {
+            own(index)
+        } else {
+            shared(id)
+        }
+    }
+
+    /// My own Mindmill elsewhere: its projects and scopes, as on this Mac.
+    private func own(_ index: KBIndex) -> some View {
+        let choices = ScopeChoices(index)
+        let current = model.remoteScope.flatMap { index.showsEverything($0) ? nil : index.project($0) }
+        return Menu {
+            remoteChoice(nil, title: "All")
+            ForEach(choices.groups) { g in
+                let one = choices.groups.count == 1
+                Section(one ? "Projects" : g.title) {
+                    if let all = g.all { remoteChoice(all, title: "All of \(g.title)") }
+                    ForEach(g.projects) { remoteChoice($0.id, title: $0.title) }
+                }
+                if !g.combined.isEmpty {
+                    Section(one ? "Scopes" : "\(g.title) · Scopes") {
+                        ForEach(g.combined) { remoteChoice($0.id, title: $0.title) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: current == nil ? "square.stack.3d.up" : current!.combines ? "rectangle.stack" : "folder")
+                Text(current?.title ?? "All")
+            }
+        }
+        .help("Show all of \(model.selectedMindmillName)'s projects, one, or a scope of several")
+    }
+
+    private func shared(_ id: String) -> some View {
         let scopes = Self.scopes(of: model.links.mindmills[id])
         let current = scopes.first { $0.id == model.remoteScope }
         return Menu {

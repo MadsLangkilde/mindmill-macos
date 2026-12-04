@@ -492,10 +492,12 @@ public final class RemoteServer {
     }
 
     /// Sends an event to every signed-in phone, or with `platform` only to phones of that platform (and those that
-    /// don't say which they are).
+    /// don't say which they are). The owner's own Mindmills on other computers get the ones for every platform.
     public func broadcast(_ name: String, _ data: JSONValue = .object([:]), platform: String? = nil) {
-        for c in clients.values where c.deviceID != nil && RemotePlatform.accepts(phone: c.platform, item: platform) {
-            c.send(.event(name: name, data: data))
+        for c in clients.values {
+            let phone = c.deviceID != nil && RemotePlatform.accepts(phone: c.platform, item: platform)
+            let ownMac = platform == nil && c.guest?.isOwner == true
+            if phone || ownMac { c.send(.event(name: name, data: data)) }
         }
     }
 

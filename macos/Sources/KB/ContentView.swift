@@ -26,8 +26,8 @@ struct ContentView: View {
             } else if model.mode == .build {
                 BuildView()
                     .modifier(ModeFadeIn())
-            } else if model.selectedMindmill != nil {
-                RemotePlanPlaceholder()
+            } else if let id = model.selectedMindmill {
+                RemotePlanScreen(id: id)
                     .modifier(ModeFadeIn())
             } else {
                 NavigationSplitView(columnVisibility: $columnVisibility) {

@@ -38,6 +38,12 @@ public final class RemoteMindmill {
     public private(set) var factories: [SharedFactory] = []
     /// `factory.board` data by factory id.
     public private(set) var boards: [String: JSONValue] = [:]
+    /// The owner's own Mindmill only: its projects and scopes, without entries.
+    public private(set) var remoteIndex: KBIndex?
+    /// The owner's own Mindmill only: its sessions, archived ones left out.
+    public private(set) var sessions: [RemoteSession] = []
+    /// Counts `session.changed` events by session, so an open transcript loads what's new at once.
+    public private(set) var sessionChanges: [String: Int] = [:]
 
     @ObservationIgnored unowned let links: NetworkLinks
     @ObservationIgnored private var connection: CompanionConnection?
@@ -47,6 +53,9 @@ public final class RemoteMindmill {
     @ObservationIgnored private var retry = RemoteRetry()
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var polling: Task<Void, Never>?
+    /// How often the owner's own Mindmill is asked again: one from before 2026-12-03 sends it no events.
+    static let pollSeconds = 8.0
 
     init(link: MindmillLink, links: NetworkLinks) {
         self.link = link
@@ -72,6 +81,8 @@ public final class RemoteMindmill {
 
     public func disconnect() {
         wanted = false
+        polling?.cancel()
+        polling = nil
         attempt += 1
         connection?.close()
         connection = nil
@@ -180,6 +191,8 @@ public final class RemoteMindmill {
 
     private func closed() {
         connection = nil
+        polling?.cancel()
+        polling = nil
         failWaiting("The connection closed.")
         switch state {
         case .denied, .idle: return
@@ -212,6 +225,10 @@ public final class RemoteMindmill {
             switch name {
             case "join.decided": apply(data)
             case "factory.changed", "factories.changed": refreshSoon()
+            case "session.changed":
+                if let id = data["id"]?.string { sessionChanges[id, default: 0] += 1 }
+                refreshSoon()
+            case "projects.changed": remoteIndex = nil; refreshSoon()
             default: break
             }
         default: break
@@ -255,10 +272,38 @@ public final class RemoteMindmill {
     public func refresh() {
         guard state == .admitted else { return }
         Task {
-            guard let r = try? await call("factories.shared") else { return }
-            factories = (r["factories"]?.array ?? []).compactMap(SharedFactory.decode)
-            for id in boards.keys where !factories.contains(where: { $0.id == id }) { boards[id] = nil }
+            if let r = try? await call("factories.shared") {
+                factories = (r["factories"]?.array ?? []).compactMap(SharedFactory.decode)
+                for id in boards.keys where !factories.contains(where: { $0.id == id }) { boards[id] = nil }
+            }
+            guard youAreOwner else { return }
+            if remoteIndex == nil, let c = try? await call("projects.config.get") { remoteIndex = KBIndex.remote(c) }
+            if let r = try? await call("sessions.list") {
+                sessions = (r["sessions"]?.array ?? []).compactMap(RemoteSession.decode)
+            }
         }
+        if youAreOwner, polling == nil {
+            polling = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(Self.pollSeconds))
+                    guard let self, !Task.isCancelled, self.state == .admitted else { return }
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    public func session(_ id: String) -> RemoteSession? { sessions.first { $0.id == id } }
+
+    /// Starts a session there and returns its id.
+    public func newSession(space: String, scope: String?, message: String) async throws -> String {
+        var p: [String: JSONValue] = ["space": .string(space)]
+        if let scope { p["scope"] = .string(scope) }
+        if !message.isEmpty { p["message"] = .string(message) }
+        let r = try await call("session.new", .object(p))
+        refreshSoon()
+        guard let id = r["id"]?.string else { throw RemoteError.unavailable("No session came back.") }
+        return id
     }
 
     private func refreshSoon() {
