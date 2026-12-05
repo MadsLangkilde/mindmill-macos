@@ -217,6 +217,16 @@ public final class TestRunner {
     /// Builds a module and runs its tests, on this machine only; the result stays on the module.
     public func runModule(_ scope: String, _ id: String, session: String? = nil) async {
         guard var m = center.store[scope].modules.first(where: { $0.id == id }), center.working[id] == nil else { return }
+        let control = claim(id)
+        var log = ""
+        defer {
+            if center.controls[id] === control {
+                center.working[id] = nil
+                center.started[id] = nil
+                center.controls[id] = nil
+            }
+            center.logs[id] = String(log.suffix(60000))
+        }
         // Gradle runs a module from the app's root (`./gradlew :data:network:test`); a Swift package from its own folder.
         var app = center.store[scope].targets.first { $0.id == m.partOf }
         if let copy = await sessionCopy(session, repo: m.repo) {
@@ -225,26 +235,22 @@ public final class TestRunner {
         }
         let cwd = m.type == .android ? app.map(directory) ?? directory(m) : directory(m)
         let env = environment
-        var log = ""
         func run(_ cmd: String) async -> TestShell.Result {
-            let r = await TestShell.run(cmd, cwd: cwd, environment: env, timeout: 1800)
+            let r = await TestShell.run(cmd, cwd: cwd, environment: env, timeout: 1800, control: control)
             log += "$ \(cmd)\n\(r.output)\n"
             return r
-        }
-        defer {
-            center.working[id] = nil
-            center.logs[id] = String(log.suffix(60000))
         }
         var result = ModuleRun(built: true, tests: nil)
         if let build = m.buildCommand, !build.isEmpty {
             center.working[id] = "Building \(m.title)…"
             result.built = await run(build).code == 0
         }
-        if result.built, let test = m.testCommand, !test.isEmpty {
+        if result.built, let test = m.testCommand, !test.isEmpty, !control.isStopped {
             center.working[id] = "Testing \(m.title)…"
             let r = await run(test)
             result.tests = TestRunSummary.parse(r.output, exitCode: r.code)
         }
+        if control.isStopped { return }
         result.at = Date()
         center.editTarget(scope, id) { $0.lastRun = result }
     }
@@ -573,7 +579,20 @@ public final class TestRunner {
     public func deliver(scope: String, targetID: String, session: String? = nil, factory: String? = nil, workItem: Int? = nil,
                         fixing: String? = nil) async -> TestDelivery? {
         guard var t = center.store[scope].target(targetID), center.working[targetID] == nil else { return nil }
-        center.working[targetID] = "Starting…"
+        // Claimed before anything is awaited, so a second request for the same target can't start a second build.
+        let control = claim(targetID)
+        var log = ""
+        var ending: TestDiagnosis.Ending?
+        var logDir: URL?
+        defer {
+            if center.controls[targetID] === control {
+                center.working[targetID] = nil
+                center.started[targetID] = nil
+                center.controls[targetID] = nil
+            }
+            center.logs[targetID] = String(log.suffix(60000))
+            if let logDir, !log.isEmpty { try? log.write(to: logDir.appendingPathComponent(TestCenter.logFile), atomically: true, encoding: .utf8) }
+        }
         // A session's delivery builds the version in its own copy of the code, when it has one.
         let copy = await sessionCopy(session, repo: t.repo)
         if let copy { t.repo = copy.path }
@@ -589,26 +608,35 @@ public final class TestRunner {
         if let fixes = d.fixes { linkFix(fixes, to: d) }
         defer { if let fixes = d.fixes { linkFix(fixes, to: d) } }
         let dir = center.folder(d.id)
+        logDir = dir
         let cwd = directory(t)
         let env = environment
-        var log = ""
-        func step(_ what: String) { center.working[targetID] = what }
+        func step(_ what: String) {
+            if center.controls[targetID] === control { center.working[targetID] = what }
+        }
         func run(_ cmd: String, timeout: TimeInterval = 1800) async -> TestShell.Result {
-            let r = await TestShell.run(cmd, cwd: cwd, environment: env, timeout: timeout)
+            let r = await TestShell.run(cmd, cwd: cwd, environment: env, timeout: timeout, control: control)
             log += "$ \(cmd)\n\(r.output)\n"
+            switch r.code {
+            case TestShell.couldNotStart: ending = .couldNotStart
+            case TestShell.timedOut: ending = .timedOut(seconds: Int(timeout))
+            case TestShell.stopped: ending = .stopped
+            default: ending = .exited(r.code)
+            }
             return r
         }
-        defer {
-            center.working[targetID] = nil
-            center.logs[targetID] = String(log.suffix(60000))
-            if !log.isEmpty { try? log.write(to: dir.appendingPathComponent(TestCenter.logFile), atomically: true, encoding: .utf8) }
-        }
-        /// Names the first error in the log, so the reason shows without opening it.
+        /// Names the first error in the log, so the reason shows without opening it, and says what to try.
         func failed(_ d: inout TestDelivery, _ message: String) -> TestDelivery {
+            if control.isStopped {
+                d.diagnosis = TestDiagnosis.of(message: TestDiagnosis.stoppedMessage, log: log, ending: .stopped)
+                return self.failed(&d, TestDiagnosis.stoppedMessage, report: false)
+            }
             let base = message.replacingOccurrences(of: " See the log in Test.", with: "")
             let reason = XcodeSchemes.firstError(log).map { " " + $0.prefix(1).uppercased() + $0.dropFirst() } ?? ""
+            d.diagnosis = TestDiagnosis.of(message: base, log: log, ending: ending, machine: engine.platform.machineWord)
             return self.failed(&d, base + reason)
         }
+        if control.isStopped { return failed(&d, TestDiagnosis.stoppedMessage) }
         if let why = unavailable(t, method: methodID) { return failed(&d, why) }
 
         var tests: TestRunSummary?
@@ -616,10 +644,12 @@ public final class TestRunner {
             step("Running the tests…")
             let r = await run(cmd)
             tests = TestRunSummary.parse(r.output, exitCode: r.code)
+            if control.isStopped { return failed(&d, TestDiagnosis.stoppedMessage) }
             if center.store[scope].deliverWhen == .whenTestsPass, tests?.ok == false {
                 d.state = .failed
                 d.message = "The tests failed, so nothing was delivered."
                     + ((XcodeSchemes.firstError(log) ?? tests?.lines.first).map { " First failure: \($0)" } ?? "")
+                d.diagnosis = TestDiagnosis.of(message: d.message, log: log, ending: ending, machine: engine.platform.machineWord)
                 center.update(d)
                 await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
                                      factory: factory, workItem: workItem, note: d.message)
@@ -674,10 +704,12 @@ public final class TestRunner {
         case .preview:
             step("Building and testing…")
             let built = await buildPreview(t, dir: dir, run: { await run($0, timeout: $1) }, tests: &tests)
+            if control.isStopped { return failed(&d, TestDiagnosis.stoppedMessage) }
             if !built {
                 d.state = .failed
                 d.message = "The build failed; its preview shows the output."
                     + (XcodeSchemes.firstError(log).map { " " + $0.prefix(1).uppercased() + $0.dropFirst() } ?? "")
+                d.diagnosis = TestDiagnosis.of(message: d.message, log: log, ending: ending, machine: engine.platform.machineWord)
                 center.update(d)
                 engine.report(d.message ?? "")
                 await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
@@ -695,6 +727,7 @@ public final class TestRunner {
             images += result.images
         }
 
+        if control.isStopped { return failed(&d, TestDiagnosis.stoppedMessage) }
         if d.state == .building { d.state = .ready }
         center.update(d)
         if let event = d.event, d.kind != .preview || d.state == .ready {
@@ -706,12 +739,103 @@ public final class TestRunner {
         return d
     }
 
-    private func failed(_ d: inout TestDelivery, _ message: String) -> TestDelivery {
+    private func failed(_ d: inout TestDelivery, _ message: String, report: Bool = true) -> TestDelivery {
         d.state = .failed
         d.message = message
         center.update(d)
-        engine.report(message)
+        if report { engine.report(message) }
         return d
+    }
+
+    // MARK: Stopping and fixing
+
+    /// Marks a target as building now, and gives what stops its commands.
+    private func claim(_ id: String) -> TestShell.Control {
+        let control = TestShell.Control()
+        center.controls[id] = control
+        center.working[id] = "Starting…"
+        center.started[id] = Date()
+        return control
+    }
+
+    /// Why a target can't be built right now: it is building already, saying what it does and since when.
+    public func busy(_ targetID: String) -> String? {
+        guard let step = center.working[targetID] else { return nil }
+        let title = center.store.scopes.values.lazy.compactMap { $0.target(targetID) ?? $0.modules.first { $0.id == targetID } }.first?.title ?? "It"
+        let minutes = center.started[targetID].map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
+        let since = minutes < 1 ? "just now" : minutes == 1 ? "a minute ago" : "\(minutes) minutes ago"
+        return "\(title) is already building (\(step.trimmingCharacters(in: CharacterSet(charactersIn: "…")).lowercased()), started \(since)). Stop it under Test, or wait for it."
+    }
+
+    /// Stops a target's build: its commands end at once. One that waits on something that isn't a command is let
+    /// go after a few seconds, so the target can build again. False when it wasn't building.
+    @discardableResult
+    public func stop(_ targetID: String) -> Bool {
+        guard center.working[targetID] != nil else { return false }
+        let control = center.controls[targetID]
+        control?.stop()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard let self, self.center.working[targetID] != nil, self.center.controls[targetID] === control else { return }
+            self.release(targetID, message: TestDiagnosis.stoppedMessage)
+        }
+        return true
+    }
+
+    /// Lets go of a target whose build doesn't end: it can build again, and its unfinished delivery says why.
+    func release(_ targetID: String, message: String) {
+        center.controls[targetID] = nil
+        center.working[targetID] = nil
+        center.started[targetID] = nil
+        for var d in center.deliveries where d.target == targetID && d.state == .building {
+            d.state = .failed
+            d.message = message
+            d.diagnosis = TestDiagnosis.of(message: message, log: "", ending: nil)
+            center.update(d)
+        }
+    }
+
+    /// Fix testing: undoes what keeps builds failing until Mindmill restarts. Stops builds and dev servers, ends
+    /// Gradle's background processes, marks builds that never finished, reads the login shell's environment again and
+    /// looks at this machine's tools again. Returns what it did, a sentence each.
+    public func repair(scope: String?) async -> [String] {
+        var did: [String] = []
+        let running = Array(center.working.keys)
+        for id in running { center.controls[id]?.stop() }
+        if !running.isEmpty {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, running.contains(where: { center.working[$0] != nil }) { try? await Task.sleep(for: .milliseconds(200)) }
+            for id in running where center.working[id] != nil { release(id, message: TestDiagnosis.stoppedMessage) }
+            did.append(running.count == 1 ? "Stopped the build that was running." : "Stopped \(running.count) builds that were running.")
+        }
+        let unfinished = center.deliveries.filter { $0.state == .building && center.working[$0.target] == nil }
+        for var d in unfinished {
+            d.state = .failed
+            d.message = TestDiagnosis.interruptedMessage
+            d.diagnosis = TestDiagnosis.of(message: d.message, log: "", ending: nil)
+            center.update(d)
+        }
+        if !unfinished.isEmpty { did.append("Marked \(unfinished.count == 1 ? "a build" : "\(unfinished.count) builds") that never finished as failed.") }
+        let servers = center.servers.count
+        if servers > 0 {
+            center.stopServers()
+            did.append(servers == 1 ? "Stopped the dev server." : "Stopped \(servers) dev servers.")
+        }
+        let scopes = scope.map { [$0] } ?? Array(center.store.scopes.keys)
+        let gradle = Set(scopes.flatMap { center.store[$0].targets.filter { $0.type == .android }.map { directory($0).path } })
+            .filter { FileManager.default.fileExists(atPath: $0 + "/gradlew") }
+        var stoppedGradle = false
+        for dir in gradle.sorted().prefix(4) {
+            let r = await TestShell.run("./gradlew --stop", cwd: URL(fileURLWithPath: dir), environment: environment, timeout: 90)
+            stoppedGradle = stoppedGradle || r.code == 0
+        }
+        if stoppedGradle { did.append("Stopped Gradle's background processes.") }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in engine.resolveTools { c.resume() } }
+        did.append("Read the shell's settings (PATH, JAVA_HOME, the Android SDK) again.")
+        if gatherTask != nil { await gatherFacts() }
+        await gatherFacts()
+        did.append("Looked at this \(engine.platform.machineWord)'s tools and devices again.")
+        return did
     }
 
     // MARK: Previews
@@ -1018,7 +1142,11 @@ public final class TestRunner {
                 return i
             }
             let why = unavailable(t, method: method)
+            let working: JSONValue = center.working[t.id].map { step in
+                ["step": .string(step), "since": .number((center.started[t.id] ?? Date()).timeIntervalSince1970)]
+            } ?? .null
             return ["id": .string(t.id), "type": .string(t.type.rawValue), "title": .string(t.title), "method": .string(method),
+                    "working": working,
                     "methodTitle": .string(t.adapter.method(method)?.title ?? TestAdapters.preview.title),
                     "kind": .string((t.adapter.method(method) ?? TestAdapters.preview).kind.rawValue),
                     "ready": .bool(!checking && ChecklistItem.ready(items) && why == nil),
@@ -1040,7 +1168,7 @@ public final class TestRunner {
         return ["targets": .array(targets), "compatibility": compat, "note": note, "checking": .bool(checking),
                 "deliveries": .array(center.deliveries.filter { $0.scope == scope && $0.phoneKind != nil }.prefix(15).map { d in
                     guard case .object(var o) = d.summary else { return d.summary }
-                    o["hasLog"] = .bool(center.hasLog(d.id))
+                    o["hasLog"] = .bool(center.hasLog(d.id) || (d.state == .building && center.controls[d.target] != nil))
                     if d.state == .building, let step = center.working[d.target] { o["step"] = .string(step) }
                     if let fix = d.fix { o["fix"] = fixJSON(fix) }
                     return .object(o)
@@ -1095,14 +1223,12 @@ public final class TestRunner {
             let scope = try engine.scopeParam(p)
             guard let target = p["target"]?.string else { throw ActionError("Which target?") }
             let tests = engine.tests
-            guard let t = tests.center.store[scope].target(target) else {
+            if let busy = tests.busy(target) { throw ActionError(busy) }
+            guard tests.center.store[scope].target(target) != nil else {
                 throw ActionError("\(engine.index.project(scope)?.title ?? scope) has no test target \(target). Look for targets again under Test.")
             }
-            if let now = tests.center.working[target] {
-                throw ActionError("\(t.title) is already building (\(now.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "…")))). Its build shows under Test; ask again when it's done.")
-            }
             guard let d = await tests.deliver(scope: scope, targetID: target, session: p["session"]?.string) else {
-                throw ActionError("\(t.title) is already building. Its build shows under Test.")
+                throw ActionError(tests.busy(target) ?? "The delivery didn't start; see Test on the \(engine.platform.machineWord).")
             }
             return ActionResult(d.state == .failed ? (d.message ?? "The delivery failed.") : "Delivered \(d.title).", data: .from(d))
         }
@@ -1122,6 +1248,17 @@ public final class TestRunner {
             return ActionResult(tests.fixSpeech(r.session, continued: r.continued),
                                 data: ["session": .string(r.session.id), "title": .string(SessionTitle.split(r.session.title).text),
                                        "continued": .bool(r.continued)])
+        }
+        a.register("test.stop") { [unowned engine] p in
+            guard let target = p["target"]?.string else { throw ActionError("Which target?") }
+            guard engine.tests.stop(target) else { return ActionResult("It wasn't building.") }
+            return ActionResult("Stopped it.")
+        }
+        a.register("test.repair") { [unowned engine] p in
+            let scope = p["scope"]?.string ?? engine.scope
+            let did = await engine.tests.repair(scope: scope)
+            return ActionResult(did.joined(separator: " ") + " Try building again.",
+                                data: ["done": .array(did.map(JSONValue.string))])
         }
         a.register("test.server.stop") { [unowned engine] p in
             guard let id = p["id"]?.string, engine.tests.center.servers[id] != nil else { throw ActionError("That server isn't running.") }
@@ -1165,9 +1302,14 @@ public final class TestRunner {
             return ["sent": true, "platform": d.platform.map(JSONValue.string) ?? .null]
 
         case "test.log":
-            guard let id = p["delivery"]?.string, center.deliveries.contains(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
+            guard let id = p["delivery"]?.string, let d = center.deliveries.first(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
+            if d.state == .building, let live = center.controls[d.target]?.output {
+                return ["log": .string(String(live.suffix(60000))), "firstError": XcodeSchemes.firstError(live).map(JSONValue.string) ?? .null,
+                        "live": true]
+            }
             guard let log = center.log(id) else { throw RemoteError.notFound("This build has no log yet") }
-            return ["log": .string(String(log.suffix(60000))), "firstError": XcodeSchemes.firstError(log).map(JSONValue.string) ?? .null]
+            return ["log": .string(String(log.suffix(60000))), "firstError": XcodeSchemes.firstError(log).map(JSONValue.string) ?? .null,
+                    "live": false]
 
         case "test.sources":
             guard let scope = p["scope"]?.string ?? engine.scope else { throw RemoteError.badParams("scope") }

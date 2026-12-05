@@ -8,7 +8,7 @@ import SwiftUI
 struct LinkedConversation: Identifiable {
     enum Place: String { case meeting, goals, ask }
     let place: Place
-    /// The meeting entry, the goal, or Ask's scope.
+    /// The meeting entry, the goal, or the Ask conversation.
     let target: String
     let title: String
     let project: String?
@@ -143,11 +143,10 @@ extension AppModel {
             out.append(LinkedConversation(place: .goals, target: id, title: "Goal coach: " + title, project: nil, kind: .goals,
                                           updated: updated, count: chat.items.count, busy: chat.isBusy))
         }
-        for (scope, c) in askConversations where !c.turns.isEmpty {
-            let q = c.turns.last?.question ?? ""
-            out.append(LinkedConversation(place: .ask, target: scope, title: "Ask: " + (q.count > 80 ? String(q.prefix(77)) + "…" : q),
-                                          project: scope, kind: .questions, updated: c.updated, count: c.turns.count,
-                                          busy: c.chat.isBusy))
+        for r in askHistory {
+            let open = askConversations[r.project].flatMap { $0.id == r.id ? $0 : nil }
+            out.append(LinkedConversation(place: .ask, target: r.id, title: "Ask: " + r.title, project: r.project, kind: .questions,
+                                          updated: r.updated, count: r.turns.count, busy: open?.chat.isBusy ?? false))
         }
         return out
     }
@@ -160,8 +159,12 @@ extension AppModel {
             selectSidebar(.goals)
             selectedGoalID = c.target
         case .ask:
-            if projectID != c.target, index.project(c.target) != nil { selectProject(c.target) }
-            openAsk()
+            if askHistory.contains(where: { $0.id == c.target }) {
+                openAskConversation(c.target)
+            } else {
+                if projectID != c.target, index.project(c.target) != nil { selectProject(c.target) }
+                openAsk()
+            }
         }
     }
 

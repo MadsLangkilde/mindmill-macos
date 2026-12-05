@@ -33,6 +33,7 @@ extension AppModel {
     }
     var leads: [WorkSession] { engine.sessions.leads }
     var topLevelBuildSessions: [WorkSession] { engine.sessions.topLevelBuildSessions }
+    var questionBuildSessions: [WorkSession] { engine.sessions.questionBuildSessions }
     func members(of lead: WorkSession) -> [WorkSession] { engine.sessions.members(of: lead) }
     var otherSessions: [WorkSession] { engine.sessions.otherSessions }
     func session(_ id: String?) -> WorkSession? { engine.sessions.session(id) }

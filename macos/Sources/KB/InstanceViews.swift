@@ -49,13 +49,47 @@ extension AppModel {
         NSApp.terminate(nil)
     }
 
-    /// At quit after a switch: records the other instance as open and opens Mindmill again once this one has gone.
-    func relaunchIfSwitching() {
-        guard let target = pendingInstance else { return }
-        var list = engine.instanceList()
-        guard list.instance(target.id) != nil else { return }
-        list.current = target.id
-        do { try list.save(configURL: engine.configURL) } catch { return }
+    /// Quits Mindmill and opens it again as it was: with its window, or in the background when none was open. Asks
+    /// first when sessions are working, since they stop.
+    func restartApp(askFirst: Bool = true) {
+        if askFirst {
+            let busy = engine.sessions.list.filter { $0.chat.isBusy }.count
+            if busy > 0 {
+                let alert = NSAlert()
+                alert.messageText = "Restart Mindmill?"
+                alert.informativeText = "\(busy == 1 ? "A session is" : "\(busy) sessions are") working now and will stop; send \(busy == 1 ? "it" : "them") a message to carry on."
+                alert.addButton(withTitle: "Restart")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
+        }
+        restarting = true
+        relaunchInBackground = BackgroundMode.keepsRunning && !BackgroundMode.hasOpenWindow()
+        NSApp.terminate(nil)
+    }
+
+    /// The phone asked to restart (`app.restart`): nil once it's on its way, or why not without `force`.
+    func restartForPhone(force: Bool) -> String? {
+        if hasUnsavedChanges, !force {
+            return "“\(document?.title ?? "An entry")” has unsaved changes on the Mac. Restarting loses them."
+        }
+        discardOnQuit = force
+        // The answer goes out first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.restartApp(askFirst: false) }
+        return nil
+    }
+
+    /// At quit after a switch or a restart: records the other instance as open and opens Mindmill again once this
+    /// one has gone.
+    func relaunchIfAsked() {
+        if let target = pendingInstance {
+            var list = engine.instanceList()
+            guard list.instance(target.id) != nil else { return }
+            list.current = target.id
+            do { try list.save(configURL: engine.configURL) } catch { return }
+        } else if !restarting {
+            return
+        }
         let pid = ProcessInfo.processInfo.processIdentifier
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")

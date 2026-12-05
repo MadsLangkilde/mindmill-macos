@@ -1,7 +1,7 @@
-import XCTest
+import Testing
 @testable import KBCore
 
-final class TestAskTextTests: XCTestCase {
+@Suite struct TestAskTextTests {
     private func facts(_ phones: [(String, String?)]) -> TestEnvironmentFacts {
         var f = TestEnvironmentFacts()
         f.phones = phones.map { .init(name: $0.0, platform: $0.1) }
@@ -9,36 +9,36 @@ final class TestAskTextTests: XCTestCase {
         return f
     }
 
-    func testAndroidAppNamesTheAndroidPhone() {
-        XCTAssertEqual(TestAskText.question(.android), "Try what this session builds on your Android phone?")
+    @Test func androidAppNamesTheAndroidPhone() {
+        #expect(TestAskText.question(.android) == "Try what this session builds on your Android phone?")
         let d = TestAskText.detail(.android, facts: facts([("Pixel 9", "android"), ("iPhone", "ios")]))
-        XCTAssertTrue(d.hasSuffix("builds reach Pixel 9 at each checkpoint."), d)
+        #expect(d.hasSuffix("builds reach Pixel 9 at each checkpoint."), "\(d)")
     }
 
-    func testAnIPhoneAloneDoesNotCountForAnAndroidApp() {
+    @Test func anIPhoneAloneDoesNotCountForAnAndroidApp() {
         let f = facts([("iPhone", "ios")])
-        XCTAssertFalse(f.phonePaired(RemotePlatform.android))
-        XCTAssertTrue(f.phonePaired(nil))
-        XCTAssertTrue(TestAskText.detail(.android, facts: f).contains("No Android phone has Mindmill paired yet"))
+        #expect(!f.phonePaired(RemotePlatform.android))
+        #expect(f.phonePaired(nil))
+        #expect(TestAskText.detail(.android, facts: f).contains("No Android phone has Mindmill paired yet"))
     }
 
-    func testAPhoneThatNeverSaidItsPlatformCounts() {
-        XCTAssertTrue(facts([("Old phone", nil)]).phonePaired(RemotePlatform.android))
+    @Test func aPhoneThatNeverSaidItsPlatformCounts() {
+        #expect(facts([("Old phone", nil)]).phonePaired(RemotePlatform.android))
     }
 
-    func testWebAppReachesEveryPhone() {
+    @Test func webAppReachesEveryPhone() {
         let d = TestAskText.detail(.web, facts: facts([("Pixel 9", "android"), ("iPhone", "ios")]))
-        XCTAssertTrue(d.hasSuffix("builds reach Pixel 9 and iPhone at each checkpoint."), d)
-        XCTAssertTrue(TestAskText.detail(.web, facts: facts([])).contains("No phone has Mindmill paired yet"))
+        #expect(d.hasSuffix("builds reach Pixel 9 and iPhone at each checkpoint."), "\(d)")
+        #expect(TestAskText.detail(.web, facts: facts([])).contains("No phone has Mindmill paired yet"))
     }
 
-    func testAndroidChecklistNeedsAnAndroidPhone() {
+    @Test func androidChecklistNeedsAnAndroidPhone() {
         let target = TestTarget(id: "t", type: .android, repo: "app", path: "/x", title: "App")
         var c = TestContext(facts: facts([("iPhone", "ios")]), target: target)
         let phone = AndroidTestAdapter().checklist("companion", c).first { $0.id == "phone" }
-        XCTAssertEqual(phone?.status, .missing)
-        XCTAssertEqual(phone?.title, "Mindmill on an Android phone is paired")
+        #expect(phone?.status == .missing)
+        #expect(phone?.title == "Mindmill on an Android phone is paired")
         c.facts = facts([("Pixel", "android")])
-        XCTAssertEqual(AndroidTestAdapter().checklist("companion", c).first { $0.id == "phone" }?.status, .ok)
+        #expect(AndroidTestAdapter().checklist("companion", c).first { $0.id == "phone" }?.status == .ok)
     }
 }

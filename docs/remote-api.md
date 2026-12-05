@@ -58,15 +58,33 @@ When the phone can't reach the Mac and has a launcher port, offer "Start Mindmil
 TCP to the same hosts as the WebSocket (in the same order, a short timeout each), one line each way, UTF-8, ending
 in `\n`:
 
-1. Mac: `MINDMILL 1 <nonce>` (32 hex characters, new for every connection).
+1. Mac: `MINDMILL <version> <nonce>` (`version` 1 or 2; `nonce` 32 hex characters, new for every connection).
 2. Phone, within 10 seconds: `START <proof>`, where `proof` = SHA-256 in lower-case hex of `tokenHash + nonce`,
    and `tokenHash` = SHA-256 in lower-case hex of the device token (both as UTF-8 text, joined without a space).
-   The token itself never goes over this connection.
-3. Mac: `OK started` (Mindmill is starting, in the background), `OK running` (it was running already) or `NO` (not
-   a paired phone, or the launcher is off). Then it closes.
+   The token itself never goes over this connection. A version 2 launcher also takes `RESTART <proof>`.
+3. Mac: `OK started` (Mindmill is starting, in the background), `OK running` (it was running already, after
+   `START`), `OK restarted` (after `RESTART`: the running Mindmill was stopped and started again) or `NO` (not a
+   paired phone, the launcher is off, or a version 1 launcher was asked to restart). Then it closes.
 
 After `OK`, connect as usual with the backoff above; Mindmill needs a few seconds to start. Nothing answering on the
 launcher port means it is off, the Mac sleeps or it can't be reached: say so in the layout, never as a toast.
+
+## Restarting Mindmill from the phone
+
+When Mindmill on the Mac misbehaves (a build that never ends, testing that keeps failing until Mindmill is
+restarted, a Mac that stops answering), the phone can restart it. Offer "Restart Mindmill on <Mac name>" under
+Test's troubleshooting and wherever the Mac doesn't answer.
+
+1. Connected and answering: `app.restart`. The answer comes first; then Mindmill quits and opens again by itself
+   within a few seconds (in the background, as it was). Treat the dropped connection like an instance switch:
+   "Restarting…", reconnect with the backoff, give up after a minute.
+2. Not connected, or `app.restart` gets no answer within 8 seconds (Mindmill hangs): when `hello` gave a
+   `launcher`, ask it with `RESTART <proof>` as above. It stops Mindmill (forcing it after 10 seconds) and starts
+   it again. Only a version 2 launcher can; with version 1, say to restart Mindmill on the Mac.
+
+| Method | Params | Result |
+|---|---|---|
+| `app.restart` | `force?` | `restarting` (true: it restarts once this answer is out). False with `reason` when the Mac has unsaved changes (an entry being edited): show `reason` and offer "Restart anyway", which sends `force: true` and loses those changes. Sessions that are working stop, as when Mindmill quits; they carry on when sent a message |
 
 ## Pairing over Tailscale without a QR code
 
@@ -238,7 +256,7 @@ payload. Headers:
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | `token` | `name`, `version`, `brain` (the AI's name: Claude, Codex…), `scope` (the Mac's current scope), `scopes[]` (`id, title, project, projectTitle, wide`, in the Mac's order, grouped by project), `sections[]`, `instance{id, name}` (the Mindmill instance open on the Mac; see [Instances](#instances)), `launcher` (`{port}` or null; see [Starting Mindmill from the phone](#starting-mindmill-from-the-phone)), `owner{name, email, words}` and `you{owner: true}` (see [Other people's Mindmills](#other-peoples-mindmills)) |
+| `hello` | `token` | `name`, `version`, `brain` (the AI's name: Claude, Codex…), `scope` (the Mac's current scope), `scopes[]` (`id, title, project, projectTitle, wide`, in the Mac's order, grouped by project), `sections[]`, `instance{id, name}` (the Mindmill instance open on the Mac; see [Instances](#instances)), `launcher` (`{port}` or null; see [Starting Mindmill from the phone](#starting-mindmill-from-the-phone)), `features[]` (what this Mac can do that older ones couldn't: `liveVoiceTranscript` — live voice writes what is said into the session; `queue` — messages sent while a session works wait and go together; `senders` — items say who sent them; `testStop` — `test.stop` and `test.repair`; `restart` — `app.restart`; missing on Macs before 2026-12-03), `owner{name, email, words}` and `you{owner: true}` (see [Other people's Mindmills](#other-peoples-mindmills)) |
 | `state` | | same as `hello` |
 | `entries.list` | `scope`, `section`, `query?`, `tags?[]`, `limit?` | `entries[]`: `id, section, scope, title, date, summary, tags[], fields{status, kind, owner, due, waiting_on, start, end, work_item, raised_in, proposed_by, reason}` |
 | `entries.search` | `query`, `scope?` | `entries[]` |
@@ -248,11 +266,11 @@ payload. Headers:
 | `inbox.approve` / `inbox.reject` | `ids[]` | `done` |
 | `facts.proposed` | `scope` | `entries[]` |
 | `tracker.items` | `scope`, `mine?` | `me`, `items[]` (as the app's backlog: id, type, title, state, stage, sprint, assignee, tags…) |
-| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?, waitsFor?, factory?{id, name, workItem}, limitStopped?, keeping?` (undecided/saved/incognito; see `session.keeping`) (true: a usage limit stopped it; it carries on by itself), `resumesAt?` (Unix seconds, while the limit holds), `landing?` (Build sessions whose code was looked up: where it is, as on [factory board](#factory-board) cards: `{state, title, detail, main, inMain, branch?, pr?, …}`), `prOutcome?` (Build: its pull request merged or closed; see [Merged and closed pull requests](#merged-and-closed-pull-requests)); see [Plan sessions](#plan-sessions) |
-| `session.get` | `id`, `since?` (items already seen) | `session`, `items[]` (`role`: user/assistant/error/status/tool/limit, `limit` being where a usage limit stopped it, once, with when it carries on; `text`, `at?`: ISO 8601 time it was sent or arrived, missing for items from before times were kept), `count`, `denials[]` (what Claude was refused in its last turn, such as `Bash(npm run build)`; empty unless `session.state` is `blocked`) |
+| `sessions.list` | `scope?`, `archived?` (true includes archived ones) | `sessions[]`: `id, title, space (plan/build), role (solo/lead/member/overseer, or assistant for the assistant session), scope, state, busy, updated, count, needsYou, archived, lead? (a member's lead session id: show it under that lead), kind?, kindTitle?, origin?, link?, waitsFor?, factory?{id, name, workItem}, limitStopped?` (true: a usage limit stopped it; it carries on by itself), `resumesAt?` (Unix seconds, while the limit holds), `landing?` (Build sessions whose code was looked up: where it is, as on [factory board](#factory-board) cards: `{state, title, detail, main, inMain, branch?, pr?, …}`), `prOutcome?` (Build: its pull request merged or closed; see [Merged and closed pull requests](#merged-and-closed-pull-requests)), `keeping?` (undecided/saved/incognito; see `session.keeping`), `ask?` (see [Asking and incognito](#asking-and-incognito)), `queued?` (messages waiting for the turn running now); see [Plan sessions](#plan-sessions) |
+| `session.get` | `id`, `since?` (items already seen) | `session` (with `queued`: messages that wait for the turn running now; see [Session replies on the phone](#session-replies-on-the-phone)), `items[]` (`role`: user/assistant/error/status/tool/limit, `limit` being where a usage limit stopped it, once, with when it carries on; `text`, `at?`: ISO 8601 time it was sent or arrived, missing for items from before times were kept; `from?`, `body?` and `spoken?`: who sent it when it wasn't the user, see [Who a message is from](#who-a-message-is-from)), `count`, `denials[]` (what Claude was refused in its last turn, such as `Bash(npm run build)`; empty unless `session.state` is `blocked`) |
 | `session.send` | `id`, `text`, `spoken?` (true: said out loud and the reply will be read aloud) | `sent`. While a usage limit is reached it fails with `limited`, whose `message` says until when: keep the text in the box and let the user send it later |
 | `usage.get` | | How much of the plan's usage limits is used, as Claude Code reported it with its last turn: `brain`, `limited` (a limit is reached: nothing can be sent until it resets), `limit?{title, text, resetsAt?, resumeAt, since}` (`text` is a sentence to show as is; sessions it stopped carry on at `resumeAt`, Unix seconds), `checked?` (when it was reported), `windows[]{id (five_hour/seven_day/…), title (5-hour, Weekly…), percent?, resetsAt?, status (allowed/allowed_warning/rejected)}`. Show `limit.text` across every screen while `limited`, and lock every message box |
-| `session.new` | `space`, `title?`, `scope?`, `message?`, `spoken?` (as for `session.send`), `assistant?` (Plan only: an assistant session, as `assistant.open` makes) | `id` |
+| `session.new` | `space`, `title?`, `scope?`, `message?`, `spoken?` (as for `session.send`), `assistant?` (Plan only: an assistant session, as `assistant.open` makes), `ask?` (started from Ask Mindmill: listed under Questions, apart from the work sessions), `incognito?` (nothing of it is kept; see [Asking and incognito](#asking-and-incognito)) | `id` |
 | `session.keeping` | `id`, `keeping` (`saved`/`incognito`) | `keeping`. A session the user started has `keeping: undecided` in `sessions.list`/`session.get` until they choose: show "Save Session" and "Incognito" with it. An incognito session is never written to disk, the AI is told to keep nothing from it, `session.get` gives it no `suggestions`, and archiving it deletes it. Sessions without `keeping` are saved |
 | `session.stop` | `id` | `stopped`: stops what the session is doing, without asking (Mac 2026-11-24 and later; before that, run the `session.stop` action, which asks first) |
 | `session.archive` | `id`, `archived` (false takes it out of the archive) | `archived` |
@@ -268,7 +286,7 @@ the same list on the phone from `sessions.list`.
 
 Each item has:
 
-- `kind`, `kindTitle` (Plan items only; left out for Build): the section it goes in. In this order: `assistant`
+- `kind`, `kindTitle` (Plan items, and Build items with `ask`; left out for other Build sessions): the section it goes in. In this order: `assistant`
   (Assistant), `workItems` (Work items: creating PBIs and bugs), `research` (Research), `ideas` (Ideas),
   `discussions` (Discussions), `followups` (Follow-ups), `meetings` (Meetings), `goals` (Goals), `entries` (On
   entries: any other KB entry), `questions` (Questions: everything else). Show a section only when it has items.
@@ -282,7 +300,8 @@ Each item has:
   the row, so the user knows where a session that needs them comes from.
 - `link` (optional): `{screen, id}` for a conversation that lives in its own place on the Mac rather than in a
   session: a meeting's chat (`screen: "meeting"`, `id`: the meeting entry), a goal's coach (`screen: "goals"`, `id`:
-  the goal id) or the Ask window (`screen: "ask"`, `id`: the scope). Its `id` starts with `link:` and its `role` is
+  the goal id) or one of the Ask window's conversations (`screen: "ask"`, `id`: the conversation; Macs before
+  2026-12-03 had one per scope and gave the scope). Its `id` starts with `link:` and its `role` is
   `linked`; `session.get` and `session.send` don't take it. Tapping it opens the matching screen on the phone, or
   the Mac with `app.show` `screen`/`id`. It can be archived like a session.
 
@@ -314,7 +333,49 @@ What `session.get` gives is the Mac's transcript as is:
 - `state: blocked` means Claude was refused a tool; `denials[]` says what. The `session.allow` action (`id`) allows it
   for that session and asks Claude to try again.
 - `spoken: true` on `session.send` and `session.new` (Mac 2026-11-24 and later; older Macs ignore it) asks Claude for
-  a short spoken-style answer. The transcript shows the message as the user said it.
+  a short spoken-style answer. The transcript shows the message as the user said it, with `spoken: true`.
+- **Nothing runs in parallel in a session.** A message sent while it works (typed or said) shows in the transcript
+  at once but waits; `session.queued` counts those. When the turn ends they go to Claude together, as one turn,
+  asking it to answer each and to say which it is answering when there are several. Show "n waiting: it gets to
+  them when it's done" above the input while `queued` > 0. (Macs before 2026-12-03 queue each as a turn of its own.)
+- `session.changed` comes for every change of the transcript: a message sent or queued, a stop, a note from the
+  app, as well as Claude's own output.
+
+#### Who a message is from
+
+Claude reads everything it is sent as a user turn, but not all of it is the user's: another session writes to it,
+Mindmill tells it a limit has reset, a software factory gives it its next step, the voice assistant passes on what
+the user said. Those items have `from{name, kind}`:
+
+| `kind` | Who | `name`, for example |
+|---|---|---|
+| `session` | another session (a lead, a member, a reviewer) | Session “Login screen” (lead) |
+| `overview` | the overview session | Overview |
+| `app` | Mindmill itself: carry on after a limit, a build's result, an offer | Mindmill |
+| `factory` | a software factory | The factory |
+| `voice` | the voice assistant of live voice: what it handed to the session, and what it said out loud | Voice |
+| `cli` | the `kb` command line | The command line |
+| `person` | someone the user shares a factory with, answering one of its sessions | Ann |
+
+Draw these on the left, like Claude's replies, never on the right where the user's own messages go, in a look of
+their own (another colour, an icon for the kind) with `name` above them. `body` is the message without the sender
+line that `text` starts with for older apps (`✉ <name>`); show `body`. An item without `from` is the user's (role
+`user`) or Claude's (role `assistant`). `spoken: true` marks what was said out loud: the user's words in live voice,
+and the voice assistant's (role `assistant`, `from.kind` `voice`).
+
+#### Asking and incognito
+
+Ask Mindmill (the phone's top-bar button, its home card, the Mac's Ask window) starts a conversation that is kept
+like any other, but isn't work: `session.new` with `ask: true` (and `assistant: true` in Plan). It lists with
+`ask: true`: in Plan under its `kind` (Assistant or Questions); in Build with `kind: "questions"` and `kindTitle:
+"Questions"`, in a Questions section after the scopes' sessions, never among them. It counts toward "needs you" as
+usual.
+
+`incognito: true` on `session.new` (or `voice.start`'s `newSession`) starts it incognito, as `session.keeping`
+`incognito` makes an open one: the Mac never writes it to disk, Claude keeps no transcript of it, and it isn't added
+to prompt history. It lists with `keeping: "incognito"` while it exists; archiving it deletes it, and it is gone when
+Mindmill quits. Offer it as a switch where a question is started, and mark incognito sessions with an icon in lists
+and in the chat.
 
 ### Merged and closed pull requests
 
@@ -624,9 +685,9 @@ The phone never stores an API key and never gets one back: it can send one the u
 | Method | Params | Result |
 |---|---|---|
 | `voice.config` | | `engine` (`keyless`/`api`), `provider?`, `providerName?`, `model?`, `rate` (speech speed, 0.5–2), `voice?` (a voice name hint), `confirmsRisky`, `language` (`auto`/`da-DK`/`en-US`) |
-| `voice.start` | `scope?`, `engine?` (`keyless` forces keyless), `session?`, `newSession?` (`{space: plan/build, assistant?}`) | `conversation`, `engine`, `session?`, `newSession?`. With `newSession` (and no `session`): live voice for a new session, as with `session` except that it has none yet; the first thing the user asks starts it (in `scope`), and the `voice.session` event names it. The result has `newSession: true` (an older Mac leaves it out and starts an ordinary conversation: end it and use on-phone live chat). With `session`: live voice in that work session through the voice API (only when `voice.config` says `api`; otherwise it fails with `unavailable` and the phone talks live on its own). The voice model hands what the user says to the session and says its progress and answer as they come; the session's messages arrive as usual with `session.changed`. Stream audio and play it as for the API engine; on `voice.fallback`, end it and carry on with on-phone live chat |
-| `voice.say` | `conversation`, `text` | `turn` |
-| `voice.interrupt` | `conversation` | `stopped`: the user started talking; the Mac stops the turn and the phone stops speaking |
+| `voice.start` | `scope?`, `engine?` (`keyless` forces keyless), `session?`, `newSession?` (`{space: plan/build, assistant?, ask?, incognito?}`) | `conversation`, `engine`, `session?`, `newSession?`. With `newSession` (and no `session`): live voice for a new session, as with `session` except that it has none yet; the first thing the user asks starts it (in `scope`), and the `voice.session` event names it. The result has `newSession: true` (an older Mac leaves it out and starts an ordinary conversation: end it and use on-phone live chat). With `session`: live voice in that work session through the voice API (only when `voice.config` says `api`; otherwise it fails with `unavailable` and the phone talks live on its own). The voice model hands what the user says to the session and says its progress and answer as they come; the session's messages arrive as usual with `session.changed`. The session's transcript gets the whole conversation: what the user said (`role: user`, `spoken: true`), what the voice model handed over (`from.kind: voice`) and what it said out loud (`role: assistant`, `spoken: true`, `from.kind: voice`), so the chat shows it all and the `voice.transcript` events are only for what is being said right now. Requests made while the session works wait and go together (as for `session.send`); the voice model says when one waits, and when several are open it says which one an answer is for. Its progress and answers wait until it has finished a sentence, so it never cuts itself off. Stream audio and play it as for the API engine; on `voice.fallback`, end it and carry on with on-phone live chat |
+| `voice.say` | `conversation`, `text` | `turn`, `queued` (true: the brain is still answering; this waits and goes after it, together with anything else said meanwhile, and its sentences come under this `turn` then). Macs before 2026-12-03 stopped the answer under way instead |
+| `voice.interrupt` | `conversation` | `stopped`: the user talked over the answer; the Mac stops the turn and the phone stops speaking. Send it only once the recogniser heard words, not on sound alone: the phone's own speech coming back through the microphone must not stop it |
 | `voice.end` | `conversation` | `ended` |
 | `voice.test` | `provider?` (default: the one in use) | `ok` (boolean), `message` (for the user), `providerName?`: checks the voice API key the Mac holds |
 | `voice.providers` | | `providers[]{id, name, available (works end to end; the others are listed for later), hasKey, keyPage (where to get a key), models[], model, voices[], voice}`, `active?` (the provider in use), `engine` (`keyless`/`api`, as `voice.config`) |
@@ -652,9 +713,9 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 
 | Method | Params | Result |
 |---|---|---|
-| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, number?, platform?, url?, size?, message?, session?, hasLog`: `number` counts a target's builds 1, 2, 3…; show it with `created` ("Build 12 · today 14:32") so builds can be told apart: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output; `step?`: while `building`, what the Mac is doing now ("Building the APK…"); `fixes?`: the build this one is the fixed version of; `fix?{session, title?, state, next?, asked}`: a session was asked to fix this build with `test.fix`, `state` being `working`, `needsYou` (it asks the user something first: open the session), `stopped` (it stopped before it finished; telling it to go on brings the build), `building` (the fixed version, `next`, is building), `fixed` or `failed` (how `next` went)); `note?` (none of the scope's repositories is on this computer). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
+| `test.status` | `scope?` | `targets[]`: `id, type, title, method, methodTitle, ready, unavailable?` (why this computer can't deliver it, e.g. an iPhone build on Windows), `checklist[]{id, title, status (ok/missing/unknown), required, help}` (`ready` is true when every `required` item is ok; the others, like Tailscale for away from home, don't block); `compatibility{checked, good, findings[]{title, detail, canStill, cannot}}`; `checking` (true while the computer's tools are still being looked at, right after it starts: what depends on them is `unknown`, not `missing`, nothing is `ready` yet; ask again in a few seconds); a phone gets only the targets it can try itself (Android: Android apps and websites; iPhone: iOS apps and websites), each with `kind` (apk/url/preview…: how it reaches the phone); `deliveries[]` (`id, scope, target, kind, title, state (building/ready/sent/installed/failed), created, number?, platform?, url?, size?, message?, session?, hasLog`: `number` counts a target's builds 1, 2, 3…; show it with `created` ("Build 12 · today 14:32") so builds can be told apart: a `building` one has nothing to install yet, a `failed` one says why in `message`; `session` is the session whose version was built; `hasLog`: `test.log` has its output, also while it builds; `diagnosis?`: for a `failed` one, see below; `step?`: while `building`, what the Mac is doing now ("Building the APK…"); `fixes?`: the build this one is the fixed version of; `fix?{session, title?, state, next?, asked}`: a session was asked to fix this build with `test.fix`, `state` being `working`, `needsYou` (it asks the user something first: open the session), `stopped` (it stopped before it finished; telling it to go on brings the build), `building` (the fixed version, `next`, is building), `fixed` or `failed` (how `next` went)); `note?` (none of the scope's repositories is on this computer); per target `working?{step, since}` while a build of it runs (`since`: Unix seconds). A project-wide scope covers its scopes' repositories; the first status of a scope detects its targets |
 | `test.download` | `delivery` | `name, size, sha256, chunks`; then the file arrives as `file` binary frames |
-| `test.log` | `delivery` | `log` (what the build and tests printed, the last 60,000 characters), `firstError?` (the first error line in it). `not_found` when the delivery has no log yet |
+| `test.log` | `delivery` | `log` (what the build and tests printed, the last 60,000 characters), `firstError?` (the first error line in it), `live` (true while it still builds: ask again every few seconds to follow it). `not_found` when the delivery has no log yet |
 | `test.fix` | `delivery`, `text?` (what's wrong, in the user's words), `new?` (true: a new session even when the build's own could go on) | `session`, `title`, `continued` (true: the build's own session was asked), `speech`. Asks a Build session to fix a build that failed or that the phone couldn't install, with its log: the session whose version it was goes on, else a new one starts in the copy of the code it was built from. When that session finishes without a question for the user, the Mac builds the same target from it again and delivers it as usual, with `fixes` naming the broken build; meanwhile `test.status` shows the broken build's `fix`. A build that worked needs `text`. `failed` with a `message` when it can't (still building, no Claude on the Mac) |
 | `test.sources` | `scope?` | `local{branch?}` (this Mac's own copy of the project and the branch it is on), `sessions[]{id, title, branch?}` (Build sessions working in their own copy of one of the scope's repositories). Takes a few seconds: it asks git. Pass a session's `id` as `session` to `test.deliver` to build its version; leave `session` out for the Mac's own |
 | `test.installed` | `delivery`, `ok`, `message?` (what the package installer said) | `noted`. A failed install leaves the build `sent`, so it can be installed again, with `message` saying why in plain words (another app signed with a different key, a newer version on the phone) |
@@ -662,6 +723,21 @@ The Mac builds and tests what sessions and factories make, and delivers builds a
 | `preview.get` | `delivery`, `path` | `mime`, `base64`: one file of a preview page; load previews in a web view that fetches every request this way. A backend preview's "try a call" panel asks for `try?method=GET&path=/x&body=…`, which the Mac makes against the local service and answers as text |
 | `review.list` | `scope?` | `cards[]` (as the `review.card` event) |
 | `review.respond` | `card`, `action` (`approve`/`pause`/`change`/`install`), `text?` (for `change`) | `speech` |
+
+When a build fails, `diagnosis{title, detail, fixes[]}` says why in plain words and what to try, from what the build
+printed: "Another build is in the way", "The build couldn't find its tools", "It took too long", "The code doesn't
+compile"… `fixes` are, in the order to offer them:
+
+| Fix | Button | What it does |
+|---|---|---|
+| `retry` | Build again | `test.deliver` for the same target |
+| `repair` | Fix testing | the `test.repair` action: stops builds that hang, Gradle's background processes and dev servers, reads the Mac's shell settings (PATH, JAVA_HOME, the Android SDK) again and looks at its tools again |
+| `restart` | Restart Mindmill | [Restarting Mindmill from the phone](#restarting-mindmill-from-the-phone) |
+
+While a target builds, offer "Stop" (the `test.stop` action) and "Show output" (`test.log`, which has what it has
+printed so far). Asking `test.deliver` for a target that is building fails with a message saying what it is doing
+and since when. Keep "Fix testing" and "Restart Mindmill" reachable on the Test screen even when nothing failed, in a
+Troubleshooting section, for when it misbehaves in a way it can't tell.
 
 | Event | Data | What to do |
 |---|---|---|
@@ -975,6 +1051,8 @@ Mac offers a Plan session that reviews the sprint with Claude's connector instea
 | `test.deliver` | write | `target`, `scope?`, `session?` (the Build session whose version to build, from `test.sources`; absent: the Mac's own copy) | Build a test target and deliver it: to the phone, a preview, a link. A Build session's "Test" button, and the Test screen's "Build" for a target that is `ready` with no `unavailable`. The answer comes when the build is done, often minutes later: wait up to 45 minutes. Meanwhile `test.status` lists the delivery with `state: building` |
 | `test.fix` | write | `delivery?` (default: the project's latest build, when it went wrong), `scope?`, `text?`, `new?` (boolean) | Have a session fix a test build that failed or wouldn't install; when it's done, the build is made and delivered again. Data `session, title, continued` |
 | `test.server.stop` | destructive | `id` | Stop a running dev server. |
+| `test.stop` | destructive | `target`, `scope?` | Stop the build of a target that is running; the delivery ends as `failed`, "You stopped it". |
+| `test.repair` | write | `scope?` | Fix testing when it misbehaves: stop builds that hang and Gradle's background processes, stop dev servers, read the Mac's shell settings again and look at its tools again. Says what it did. |
 
 ### Projects
 

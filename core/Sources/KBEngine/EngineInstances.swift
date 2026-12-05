@@ -58,6 +58,14 @@ extension MindmillEngine {
             return ["id": .string(made.id), "switching": .bool(switching)]
         }
 
+        methods.register("app.restart") { [unowned self] _, p in
+            guard let host = onRestart else {
+                throw RemoteError.unavailable("Mindmill on this \(platform.machineWord) can't restart itself; restart it there.")
+            }
+            if let reason = host(p["force"]?.bool == true) { return ["restarting": false, "reason": .string(reason)] }
+            return ["restarting": true]
+        }
+
         methods.register("instance.switch") { [unowned self] _, p in
             guard let id = p["id"]?.string, !id.isEmpty else { throw RemoteError.badParams("Which instance?") }
             return ["switching": .bool(try switchInstance(id))]

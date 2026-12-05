@@ -68,6 +68,8 @@ public enum RemoteMessage: Equatable, Sendable {
     case event(name: String, data: JSONValue)
 
     public static let version = 1
+    /// What this Mac can do that older ones couldn't, for `hello`'s `features`.
+    public static let features = ["liveVoiceTranscript", "queue", "senders", "testStop", "restart"]
 
     public func encoded() -> String {
         var o: [String: JSONValue] = [:]

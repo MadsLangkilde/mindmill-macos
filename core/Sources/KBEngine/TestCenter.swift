@@ -15,6 +15,10 @@ public final class TestCenter {
     public var checking: Set<String> = []
     /// Targets whose delivery is running, with what it is doing.
     public var working: [String: String] = [:]
+    /// When each of those started.
+    public var started: [String: Date] = [:]
+    /// What stops each of those, and has what it printed so far.
+    @ObservationIgnored public var controls: [String: TestShell.Control] = [:]
     public var deliveries: [TestDelivery] = []
     public var cards: [TestReviewCard] = []
     /// The last build number per `scope/target`.
@@ -140,7 +144,14 @@ public final class TestCenter {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: historyURL), let h = try? d.decode(History.self, from: data) else { return }
-        deliveries = h.deliveries
+        deliveries = h.deliveries.map { d in
+            guard d.state == .building else { return d }
+            var d = d
+            d.state = .failed
+            d.message = TestDiagnosis.interruptedMessage
+            d.diagnosis = TestDiagnosis.of(message: d.message, log: "", ending: nil)
+            return d
+        }
         cards = h.cards
         numbers = h.numbers ?? [:]
     }
@@ -185,7 +196,40 @@ public enum TestShell {
         }
     }
 
-    public nonisolated static func run(_ command: String, cwd: URL? = nil, environment: [String: String], timeout: TimeInterval = 900) async -> Result {
+    /// `code` when the shell couldn't start the command, it ran out of time, or the user stopped it.
+    public static let couldNotStart: Int32 = -1
+    public static let timedOut: Int32 = -2
+    public static let stopped: Int32 = -4
+
+    /// Stops the commands of one build, and holds what they printed so far for showing while it runs.
+    public final class Control: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        private var text = ""
+
+        public init() {}
+
+        public var isStopped: Bool { lock.withLock { stopped } }
+        /// Each command after a `$ command` line, as the log has it.
+        public var output: String { lock.withLock { text } }
+
+        /// The command running now ends within a moment, with its children; no new one starts.
+        public func stop() { lock.withLock { stopped = true } }
+
+        func began(_ command: String) { lock.withLock { text += "$ \(command)\n" } }
+
+        func append(_ piece: String) {
+            lock.withLock {
+                text += piece
+                if text.count > 200_000 { text = String(text.suffix(120_000)) }
+            }
+        }
+
+        func ended() { lock.withLock { text += "\n" } }
+    }
+
+    public nonisolated static func run(_ command: String, cwd: URL? = nil, environment: [String: String], timeout: TimeInterval = 900,
+                                       control: Control? = nil) async -> Result {
         await Task.detached {
             let p = Process()
             let shell = ShellInvocation.current(command)
@@ -200,28 +244,77 @@ public enum TestShell {
             let buffer = OutputBuffer()
             pipe.fileHandleForReading.readabilityHandler = { h in
                 let d = h.availableData
-                if d.isEmpty { h.readabilityHandler = nil; buffer.end() } else { buffer.append(d) }
+                if d.isEmpty {
+                    h.readabilityHandler = nil
+                    buffer.end()
+                } else {
+                    buffer.append(d)
+                    control?.append(String(decoding: d, as: UTF8.self))
+                }
             }
-            do { try p.run() } catch { return Result(code: -1, output: error.localizedDescription) }
+            if control?.isStopped == true { return Result(code: stopped, output: "[Stopped]") }
+            control?.began(command)
+            defer { control?.ended() }
+            do { try p.run() } catch { return Result(code: couldNotStart, output: error.localizedDescription) }
             // Polls instead of `waitUntilExit`, which can hang off the main thread after the process is gone, and
             // never reads to the end of the pipe, which a daemon the command started (adb, Gradle) keeps open.
             let deadline = Date().addingTimeInterval(timeout)
-            while p.isRunning && Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
-            var timedOut = false
+            while p.isRunning && Date() < deadline && control?.isStopped != true { try? await Task.sleep(for: .milliseconds(100)) }
+            var ended: Int32?
             if p.isRunning {
-                p.terminate()
-                timedOut = true
-                let grace = Date().addingTimeInterval(3)
-                while p.isRunning && Date() < grace { try? await Task.sleep(for: .milliseconds(50)) }
+                ended = control?.isStopped == true ? stopped : timedOut
+                await terminateTree(p)
             }
             let drained = Date().addingTimeInterval(0.5)
             while !buffer.ended && Date() < drained { try? await Task.sleep(for: .milliseconds(20)) }
             pipe.fileHandleForReading.readabilityHandler = nil
             var out = buffer.text
-            if timedOut { out += "\n[Stopped after \(Int(timeout)) seconds]" }
-            return Result(code: timedOut ? -2 : p.isRunning ? -3 : p.terminationStatus, output: out)
+            if ended == timedOut { out += "\n[Stopped after \(Int(timeout)) seconds]" }
+            if ended == stopped { out += "\n[Stopped]" }
+            return Result(code: ended ?? (p.isRunning ? -3 : p.terminationStatus), output: out)
         }.value
     }
+
+    /// Ends a command and everything it started (a compound command's children, Gradle's client): asks first,
+    /// then forces what is left after a few seconds.
+    nonisolated static func terminateTree(_ p: Process) async {
+        #if os(Windows)
+        let kill = Process()
+        kill.executableURL = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["SystemRoot"] ?? #"C:\Windows"#) + #"\System32\taskkill.exe"#)
+        kill.arguments = ["/PID", String(p.processIdentifier), "/T", "/F"]
+        try? kill.run()
+        #else
+        let children = descendants(of: p.processIdentifier)
+        p.terminate()
+        for pid in children { kill(pid, SIGTERM) }
+        let grace = Date().addingTimeInterval(3)
+        while p.isRunning && Date() < grace { try? await Task.sleep(for: .milliseconds(50)) }
+        if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        for pid in children where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        #endif
+    }
+
+    #if !os(Windows)
+    /// Every process `pid` started, and theirs, from `pgrep -P`.
+    nonisolated static func descendants(of pid: Int32) -> [Int32] {
+        var found: [Int32] = []
+        var queue = [pid]
+        while let next = queue.popLast(), found.count < 500 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            p.arguments = ["-P", String(next)]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { break }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let kids = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+            found += kids
+            queue += kids
+        }
+        return found
+    }
+    #endif
 
     final class OutputBuffer: @unchecked Sendable {
         private var data = Data()

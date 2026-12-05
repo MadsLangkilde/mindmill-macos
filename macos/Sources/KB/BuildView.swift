@@ -204,6 +204,7 @@ private struct PanelDivider: View {
 struct BuildSidebar: View {
     @Environment(AppModel.self) private var model
     @State private var showArchived = false
+    @State private var showQuestions = true
     @AppStorage("buildCollapsedLeads") private var collapsedRaw = ""
     private static let overviewTag = "overview"
 
@@ -359,6 +360,17 @@ struct BuildSidebar: View {
                             ForEach(section.items) { s in sessionRows(s) }
                         } header: {
                             ScopeSectionHeader(scope: section.scope, sessions: section.items)
+                        }
+                    }
+                    let questions = model.questionBuildSessions.filter { inScope($0.project) }
+                    if !questions.isEmpty {
+                        FoldableSection(isExpanded: $showQuestions) {
+                            ForEach(questions) { s in
+                                CrewSessionRow(session: s).tag(s.id).crewContextMenu(s)
+                            }
+                        } header: {
+                            Text("Questions · \(questions.count)")
+                                .help("Sessions started with Ask Mindmill or a question, apart from the work")
                         }
                     }
                     let archived = model.archivedBuildSessions.filter { inScope($0.project) }

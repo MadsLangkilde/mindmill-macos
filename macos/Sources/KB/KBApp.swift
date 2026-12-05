@@ -82,19 +82,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.goalChats.values.forEach { $0.stop() }
         model?.askConversations.values.forEach { $0.chat.stop() }
         model?.testing.stopServers()
-        model?.relaunchIfSwitching()
+        model?.relaunchIfAsked()
     }
 
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let reply = askToSave()
-        if reply == .terminateCancel { model?.pendingInstance = nil }
+        if reply == .terminateCancel {
+            model?.pendingInstance = nil
+            model?.restarting = false
+        }
         return reply
     }
 
     @MainActor
     private func askToSave() -> NSApplication.TerminateReply {
-        guard let model, model.hasUnsavedChanges else { return .terminateNow }
+        guard let model, model.hasUnsavedChanges, !model.discardOnQuit else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Save changes to “\(model.document?.title ?? "this entry")”?"
         alert.informativeText = "Your changes will be lost if you don’t save them."
@@ -197,6 +200,9 @@ struct KBCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .appInfo) {
             CheckForUpdatesButton(updates: model.updates)
+        }
+        CommandGroup(before: .appTermination) {
+            Button("Restart Mindmill") { model.restartApp() }
         }
         CommandGroup(after: .appSettings) {
             Button("Set Up Mindmill…") { model.onboardingForced = true }

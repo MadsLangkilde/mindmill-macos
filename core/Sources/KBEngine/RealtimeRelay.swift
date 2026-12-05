@@ -42,6 +42,10 @@ public final class RealtimeRelay {
     private var closed = false
     private var assistantText = ""
     private var userText = ""
+    /// The model is answering (or the user is talking): text turns wait until it's done, so it never cuts itself off.
+    private var responding = false
+    private var heldNotes: [String] = []
+    private var noteFallback: Task<Void, Never>?
     private var resumeHandle: String?
     private let custom: Tools?
     private var settings: (model: String, key: String, voice: String, instructions: String)?
@@ -76,9 +80,32 @@ public final class RealtimeRelay {
         send(wire.audio(PCMResampler.resample(pcm, from: rate, to: wire.inputRate)))
     }
 
-    /// A text turn for the model to answer out loud (the session's progress).
+    /// A text turn for the model to answer out loud (the session's progress). While it is speaking or the user is,
+    /// it waits for the end of that response, joined with any others that came meanwhile.
     public func say(_ text: String) {
         guard !closed, task != nil else { return }
+        if responding {
+            heldNotes.append(text)
+            noteFallback?.cancel()
+            // A response that never says it's done mustn't keep the notes forever.
+            noteFallback = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                self?.flushNotes()
+            }
+            return
+        }
+        responding = true
+        for m in wire.text(text) { send(m) }
+    }
+
+    private func flushNotes() {
+        noteFallback?.cancel()
+        noteFallback = nil
+        guard !heldNotes.isEmpty, !closed, task != nil else { return }
+        let text = heldNotes.joined(separator: "\n")
+        heldNotes = []
+        responding = true
         for m in wire.text(text) { send(m) }
     }
 
@@ -132,6 +159,7 @@ public final class RealtimeRelay {
         case .ready:
             c.emit(.state(.listening))
         case .audio(let pcm):
+            responding = true
             finishUserTurn()
             seq += 1
             c.emit(.state(.speaking))
@@ -142,6 +170,7 @@ public final class RealtimeRelay {
                 assistantText = ""
                 if !text.isEmpty { c.emit(.transcript(role: "assistant", text: text, final: true)) }
             } else {
+                responding = true
                 finishUserTurn()
                 assistantText += t
                 c.emit(.transcript(role: "assistant", text: assistantText, final: false))
@@ -155,6 +184,12 @@ public final class RealtimeRelay {
                 c.emit(.transcript(role: "user", text: userText, final: false))
             }
         case .speechStarted:
+            responding = true
+            if !assistantText.isEmpty {
+                // Cut off by the user: what it said so far stays in the conversation, and the next reply starts afresh.
+                c.emit(.transcript(role: "assistant", text: assistantText, final: true))
+                assistantText = ""
+            }
             c.emit(.clear)
             c.emit(.state(.listening))
         case .responseDone:
@@ -163,8 +198,11 @@ public final class RealtimeRelay {
                 c.emit(.transcript(role: "assistant", text: assistantText, final: true))
                 assistantText = ""
             }
+            responding = false
             c.emit(.state(.listening))
+            flushNotes()
         case .toolCall(let id, let name, let args):
+            responding = true
             finishUserTurn()
             c.emit(.state(.thinking))
             let output = await runTool(name, args)

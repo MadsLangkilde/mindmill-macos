@@ -8,7 +8,7 @@ extension AppModel {
         await engine.startVoiceConversation(scope: scope, engine: kind)
     }
 
-    func voiceSay(_ text: String, in c: VoiceConversation) async -> String { await engine.voiceSay(text, in: c) }
+    func voiceSay(_ text: String, in c: VoiceConversation) async -> String { await engine.voiceSay(text, in: c).turn }
 
     func endVoiceConversation(_ id: String) { engine.endVoiceConversation(id) }
 

@@ -103,7 +103,7 @@ import Testing
         engine.tests.center.working["app"] = "Building the APK…"
         let busy = await engine.actions.run("test.deliver", ["target": "app", "scope": "alpha"], channel: .remote)
         guard case .failed(let why) = busy else { Issue.record("\(busy)"); return }
-        #expect(why.hasPrefix("App is already building (building the apk)"))
+        #expect(why.hasPrefix("App is already building (building the apk, started just now)"))
         let missing = await engine.actions.run("test.deliver", ["target": "nope", "scope": "alpha"], channel: .remote)
         guard case .failed(let none) = missing else { Issue.record("\(missing)"); return }
         #expect(none.contains("has no test target nope"))

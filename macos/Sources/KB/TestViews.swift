@@ -54,6 +54,7 @@ struct TestView: View {
                         DeliverWhenRow(scope: scope)
                     }
                     RecentDeliveries(scope: scope)
+                    TroubleshootingCard(scope: scope)
                 } else {
                     ListEmptyState(title: "No project", systemImage: "folder", message: "Open a project to set up its testing.")
                 }
@@ -239,10 +240,7 @@ private struct TargetCard: View {
                 ForEach(items) { ChecklistRow(scope: scope, target: target, item: $0) }
             }
             if let working = model.testing.working[target.id] {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(working).font(.callout).foregroundStyle(.secondary)
-                }
+                BuildingRow(targetID: target.id, step: working)
             } else {
                 ChipRow(spacing: 8) {
                     Button { Task { await model.deliverTest(scope: scope, targetID: target.id, session: model.testBuildFrom[scope]) } } label: {
@@ -535,6 +533,118 @@ private struct DeliverWhenRow: View {
     }
 }
 
+/// A target building now: what it does and for how long, what it has printed so far, and a way to stop it.
+private struct BuildingRow: View {
+    @Environment(AppModel.self) private var model
+    let targetID: String
+    let step: String
+    @State private var showOutput = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ProgressView().controlSize(.small)
+                SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(step + Self.elapsed(since: model.testing.started[targetID], now: context.date))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ChipRow(spacing: 8) {
+                Button { model.stopTestBuild(targetID) } label: { Label("Stop", systemImage: "stop.circle") }
+                    .help("Stop this build: what it runs ends now, and nothing is delivered")
+                Button(showOutput ? "Hide Output" : "Show Output") { showOutput.toggle() }
+                    .buttonStyle(.borderless)
+            }
+            if showOutput {
+                SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    LogBox(text: model.testing.controls[targetID]?.output ?? "", followsEnd: true)
+                }
+            }
+        }
+    }
+
+    static func elapsed(since: Date?, now: Date) -> String {
+        guard let since else { return "" }
+        return " · " + Duration.seconds(max(0, Int(now.timeIntervalSince(since)))).formatted(.time(pattern: .minuteSecond))
+    }
+}
+
+/// A build's output, its end in view.
+private struct LogBox: View {
+    let text: String
+    var followsEnd = false
+
+    var body: some View {
+        ScrollView {
+            Text(text.isEmpty ? "Nothing printed yet." : String(text.suffix(20000)))
+                .font(.caption.monospaced()).textSelection(.enabled)
+                .foregroundStyle(text.isEmpty ? .secondary : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .defaultScrollAnchor(followsEnd ? .bottom : .top)
+        .frame(maxHeight: 260)
+        .padding(6)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// For when testing misbehaves in a way it can't tell: Fix Testing and Restart Mindmill, always at hand.
+private struct TroubleshootingCard: View {
+    @Environment(AppModel.self) private var model
+    let scope: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Troubleshooting").font(.headline)
+            Text("When builds keep failing for no clear reason, or one never ends: Fix Testing stops what hangs (builds, Gradle's background processes, dev servers), reads your shell's settings again and looks at this Mac's tools again. If that doesn't help, restart Mindmill.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ChipRow(spacing: 8) {
+                FixButtons(scope: scope, fixes: [.repair, .restart])
+            }
+            if let did = model.testRepairDone {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(did.isEmpty ? ["Nothing needed fixing."] : did, id: \.self) {
+                        Label($0, systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The buttons for a failed build's fixes, in the diagnosis's order.
+private struct FixButtons: View {
+    @Environment(AppModel.self) private var model
+    let scope: String
+    var delivery: TestDelivery?
+    let fixes: [TestDiagnosis.Fix]
+
+    var body: some View {
+        ForEach(fixes, id: \.self) { fix in
+            switch fix {
+            case .retry:
+                if let d = delivery {
+                    Button { Task { await model.deliverTest(scope: d.scope, targetID: d.target, session: d.session) } } label: {
+                        Label(fix.title, systemImage: "arrow.clockwise")
+                    }
+                    .disabled(model.testing.working[d.target] != nil)
+                }
+            case .repair:
+                Button { Task { await model.repairTesting(scope: scope) } } label: {
+                    Label(model.testRepairing ? "Fixing…" : fix.title, systemImage: "stethoscope")
+                }
+                .disabled(model.testRepairing)
+                .help("Stop what hangs, read your shell's settings again and look at this Mac's tools again")
+            case .restart:
+                Button { model.restartApp() } label: { Label(fix.title, systemImage: "power") }
+                    .help("Quit Mindmill and open it again")
+            }
+        }
+    }
+}
+
 /// The builds before each target's last one, which its card shows.
 private struct RecentDeliveries: View {
     @Environment(AppModel.self) private var model
@@ -562,6 +672,9 @@ private struct DeliveryRow: View {
     @State private var asking = false
     @State private var note = ""
 
+    /// Only the latest delivery of its target offers fixes; older failures are history.
+    private var isLatest: Bool { model.testing.deliveries.first { $0.target == delivery.target }?.id == delivery.id }
+
     var body: some View {
         let d = delivery
         VStack(alignment: .leading, spacing: 6) {
@@ -578,7 +691,13 @@ private struct DeliveryRow: View {
                     if d.state == .building, heading == nil {
                         Text(model.testing.working[d.target] ?? "Building…").font(.caption).foregroundStyle(.secondary)
                     }
-                    if let m = d.message {
+                    if d.state == .failed, let dx = d.diagnosis {
+                        Text(dx.title).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        if let m = d.message, m != dx.detail, m != dx.title {
+                            Text(m).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                        Text(dx.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    } else if let m = d.message {
                         Text(m).font(.caption).foregroundStyle(d.wentWrong ? Color.primary : Color.secondary)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
@@ -595,6 +714,9 @@ private struct DeliveryRow: View {
                     Button { asking = true } label: { Label("Fix It", systemImage: "wrench.and.screwdriver") }
                         .help("Have a session fix it; Mindmill then builds and delivers it again")
                 }
+                if d.state == .failed, let dx = d.diagnosis, isLatest {
+                    FixButtons(scope: d.scope, delivery: d, fixes: dx.fixes)
+                }
                 if d.state != .building, model.testing.log(d.id) != nil {
                     Button(log == nil ? "Show Log" : "Hide Log") { log = log == nil ? model.testing.log(d.id) : nil }
                         .buttonStyle(.borderless)
@@ -603,13 +725,7 @@ private struct DeliveryRow: View {
             .controlSize(.small)
             if asking { fixComposer(d) }
             if let log {
-                ScrollView {
-                    Text(String(log.suffix(20000))).font(.caption.monospaced()).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 260)
-                .padding(6)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                LogBox(text: log, followsEnd: true)
                 HStack(spacing: 8) {
                     Button("Copy Log") {
                         NSPasteboard.general.clearContents()

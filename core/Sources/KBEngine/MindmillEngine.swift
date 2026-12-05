@@ -171,6 +171,9 @@ public final class MindmillEngine {
     @ObservationIgnored public var configURL = KBConfig.defaultConfigURL
     /// Opens another instance (the Mac restarts on it); nil where the host can't, and the phone is told so.
     @ObservationIgnored public var onSwitchInstance: ((MindmillInstance) -> Void)?
+    /// Quits and opens again (`app.restart`); `force` loses unsaved changes. Returns why it won't (unsaved changes),
+    /// or nil when it restarts once the answer is out. nil hook: the host can't restart itself.
+    @ObservationIgnored public var onRestart: ((_ force: Bool) -> String?)?
     /// The launcher's port while a paired phone may start this computer's Mindmill, sent in `hello`.
     @ObservationIgnored public var launcherPort: Int?
     /// What Build sessions and factory sessions are told about this machine's testing for a scope.

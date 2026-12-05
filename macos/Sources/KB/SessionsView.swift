@@ -311,8 +311,12 @@ struct SessionView: View {
             }
             Button("Copy Conversation") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(session.chat.items.filter { $0.role == .user || $0.role == .assistant }
-                    .map { ($0.role == .user ? "**You:** " : "") + $0.text }.joined(separator: "\n\n"), forType: .string)
+                NSPasteboard.general.setString(session.chat.items.filter { $0.role == .user || $0.role == .assistant || $0.role == .voice }
+                    .map { item in
+                        if let sender = item.sender { return "**\(sender.name):** " + sender.body }
+                        return (item.role == .user ? "**You:** " : "") + item.text
+                    }
+                    .joined(separator: "\n\n"), forType: .string)
             }
             Divider()
             if session.space == .build {
@@ -409,12 +413,19 @@ struct SessionView: View {
                                 }
                             if let time = marks[i].time, let at = group.items.first?.at {
                                 MessageTime(text: time, at: at)
-                                    .frame(maxWidth: .infinity, alignment: group.items.first?.role == .user ? .trailing : .leading)
+                                    .frame(maxWidth: .infinity, alignment: group.items.first.map(\.isTheUsers) == true ? .trailing : .leading)
                             }
                         }
                     }
                     if session.chat.isBusy {
                         WorkingIndicator(activity: session.chat.activity).id("busy")
+                    }
+                    if !session.queued.isEmpty {
+                        Label(session.queued.count == 1 ? "1 message waiting: it goes when \(Brain.name) is done with this turn."
+                              : "\(session.queued.count) messages waiting: they go together when \(Brain.name) is done with this turn.",
+                              systemImage: "tray.full")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 22)
@@ -431,7 +442,7 @@ struct SessionView: View {
             .onChange(of: session.chat.items.count) { old, new in
                 guard !finding else { return }
                 // Your own message always takes the view to the end.
-                if session.chat.items.last?.role == .user { atEnd = true }
+                if session.chat.items.last.map(\.isTheUsers) == true { atEnd = true }
                 // A conversation loading in (many items at once) jumps; one new message glides.
                 follow(proxy, animated: old > 0 && new - old <= 2)
             }
@@ -542,22 +553,30 @@ struct SessionView: View {
                 .help(TranscriptTimes.span(group.items.compactMap(\.at)).map { "Ran at \($0)" } ?? "")
         } else if let item = group.items.first {
             switch item.role {
-            case .user:
-                VStack(alignment: .trailing, spacing: 4) {
-                    if !item.attachments.isEmpty { MessageAttachments(attachments: item.attachments) }
-                    if !item.text.isEmpty { UserMessageView(text: item.text) }
-                    if let tag = item.tag, session.chat.pendingTags.contains(tag) {
-                        Button {
-                            model.cancelMessage(item, in: session)
-                        } label: {
-                            Label("Cancel and Edit", systemImage: "arrow.uturn.backward")
+            case .user, .voice:
+                if let sender = item.sender {
+                    CrewMessageView(sender: sender, spoken: item.spoken)
+                } else {
+                    let waiting = session.queued.contains { $0.itemID == item.id }
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if !item.attachments.isEmpty { MessageAttachments(attachments: item.attachments) }
+                        if !item.text.isEmpty { UserMessageView(text: item.text, spoken: item.spoken) }
+                        if waiting || item.tag.map(session.chat.pendingTags.contains) == true {
+                            HStack(spacing: 8) {
+                                if waiting { Text("Waiting for this turn to end").foregroundStyle(.secondary) }
+                                Button {
+                                    model.cancelMessage(item, in: session)
+                                } label: {
+                                    Label("Cancel and Edit", systemImage: "arrow.uturn.backward")
+                                }
+                                .buttonStyle(.link)
+                                .help("Take this message back: it returns to the box below to change. If \(Brain.name) has started on it, it stops.")
+                            }
+                            .font(.caption)
                         }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                        .help("Take this message back: it returns to the box below to change. If \(Brain.name) has started on it, it stops.")
                     }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
                 MarkdownDocument(text: item.text, choices: choicesHandler(for: item), answered: group.picks)
             case .error:
@@ -815,7 +834,7 @@ struct SessionView: View {
             return
         }
         let files = session.pendingAttachments
-        model.recordPrompt(session.input)
+        if !session.isIncognito { model.recordPrompt(session.input) }
         if session.role == .overseer {
             let t = session.input
             session.input = ""
@@ -967,19 +986,25 @@ struct ToolSteps: View {
     }
 }
 
-/// What the user sent, in a bubble on the right; a message from another session, the overview or the app goes to
-/// `CrewMessageView` instead. Markdown shows formatted and code in a box.
+/// What the user sent, in a bubble on the right; a message from anyone else (another session, the overview, the app,
+/// a factory, the voice assistant) goes to `CrewMessageView` instead. Markdown shows formatted and code in a box.
 struct UserMessageView: View {
     let text: String
     var minLeading: CGFloat = 80
+    /// Said out loud in live voice.
+    var spoken = false
     @Environment(\.findHighlight) private var highlight
 
     var body: some View {
-        if let m = CrewMessage.split(text) {
-            CrewMessageView(from: m.from, text: m.text, minTrailing: minLeading)
+        if let m = ChatSender.of(role: "user", text: text, from: nil) {
+            CrewMessageView(sender: m, minTrailing: minLeading)
         } else {
-            HStack {
+            HStack(alignment: .bottom, spacing: 6) {
                 Spacer(minLength: minLeading)
+                if spoken {
+                    Image(systemName: "mic.fill").font(.caption2).foregroundStyle(.secondary)
+                        .help("Said out loud")
+                }
                 Group {
                     if Self.isPlain(text) {
                         Text(AttributedString(text).highlighting(highlight)).textSelection(.enabled)
@@ -1001,15 +1026,30 @@ struct UserMessageView: View {
     }
 }
 
-/// A message another session, the overview session or Mindmill sent into this conversation: on the left, since the
-/// user didn't write it, folded to its sender and first words until opened, and formatted when open. While finding,
-/// one that holds the text opens by itself.
+/// A message someone other than the user sent into this conversation (another session, the overview session, Mindmill,
+/// a factory, the voice assistant, someone the user shares a factory with): on the left, since the user didn't write
+/// it, folded to its sender and first words until opened, and formatted when open. While finding, one that holds the
+/// text opens by itself.
 struct CrewMessageView: View {
-    let from: String
-    let text: String
+    let sender: ChatSender
+    var spoken = false
     var minTrailing: CGFloat = 80
     @State private var expanded = false
     @Environment(\.findHighlight) private var highlight
+
+    private var text: String { sender.body }
+
+    static func icon(_ kind: ChatSender.Kind) -> String {
+        switch kind {
+        case .session: return "envelope.fill"
+        case .overview: return "rectangle.3.group.fill"
+        case .app: return "gearshape.fill"
+        case .factory: return "gearshape.2.fill"
+        case .voice: return "waveform"
+        case .cli: return "terminal.fill"
+        case .person: return "person.fill"
+        }
+    }
 
     var body: some View {
         let open = expanded || (!highlight.isEmpty && !TextFind.ranges(of: highlight, in: text).isEmpty)
@@ -1020,9 +1060,10 @@ struct CrewMessageView: View {
                         Image(systemName: open ? "chevron.down" : "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .frame(width: 10)
-                        Image(systemName: "envelope.fill").font(.caption)
+                        Image(systemName: Self.icon(sender.kind)).font(.caption)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("From \(CrewMessage.sender(from))").font(.caption.weight(.semibold))
+                            Text(sender.kind == .voice ? (spoken ? "Voice, out loud" : "Voice, for you") : "From \(sender.name)")
+                                .font(.caption.weight(.semibold))
                             if !open {
                                 Text(CrewMessage.preview(text)).font(.caption).lineLimit(1).truncationMode(.tail)
                             }
@@ -1181,4 +1222,9 @@ struct SessionBriefHeader: View {
         .background(Color.secondary.opacity(0.05))
         .overlay(alignment: .bottom) { Divider() }
     }
+}
+
+extension ClaudeChat.Item {
+    /// The user's own message, shown on the right; anything someone else sent goes on the left.
+    var isTheUsers: Bool { role == .user && sender == nil }
 }

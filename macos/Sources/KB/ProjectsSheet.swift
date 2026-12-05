@@ -336,10 +336,17 @@ struct ProjectEditor: View {
 
     // MARK: Scopes
 
+    /// All first, then each project's own scope, then the scopes that show several.
+    private var orderedScopes: [ProjectDraft.Scope] {
+        let wide: [ProjectDraft.Scope] = draft.scopes.filter(\.wide)
+        let own: [ProjectDraft.Scope] = draft.scopes.filter { !$0.wide && $0.includes.isEmpty }
+        let several: [ProjectDraft.Scope] = draft.scopes.filter { !$0.wide && !$0.includes.isEmpty }
+        return wide + own + several
+    }
+
     @ViewBuilder
     private var scopesSection: some View {
-        // All first, then each project's own scope, then the scopes that show several.
-        ForEach(draft.scopes.filter(\.wide) + draft.scopes.filter { !$0.wide && $0.includes.isEmpty } + draft.scopes.filter { !$0.wide && !$0.includes.isEmpty }) { s in
+        ForEach(orderedScopes) { s in
             ScopeEditor(scope: Binding(get: { draft.scopes.first { $0.id == s.id } ?? s },
                                        set: { new in if let i = draft.scopes.firstIndex(where: { $0.id == s.id }) { draft.scopes[i] = new } }),
                         draft: $draft, registry: registry, entries: entries(of: s))

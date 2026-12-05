@@ -139,7 +139,8 @@ public final class SessionHub {
     public func newSession(title: String? = nil, project: String? = nil, subject: AskSubject? = nil,
                            message: String? = nil, display: String? = nil, role: SessionRole = .solo, parentID: String? = nil,
                            model: String? = nil, strategy: Strategy? = nil, about: String? = nil, show: Bool = true,
-                           space: SessionSpace? = nil, workingDirectory: URL? = nil) -> WorkSession {
+                           space: SessionSpace? = nil, workingDirectory: URL? = nil, ask: Bool = false, incognito: Bool = false,
+                           spoken: Bool = false, from: String? = nil) -> WorkSession {
         loadIfNeeded()
         var role = role, parentID = parentID
         // More work on something that already has a session goes under it.
@@ -157,7 +158,8 @@ public final class SessionHub {
                                                   workingDirectory: cwd.path, role: role, parentID: parentID,
                                                   model: model, about: aboutID, space: space))
         s.subject = subject
-        s.keeping = SessionKeeping.initial(role: s.role, parentID: s.parentID, shown: show, about: aboutID)
+        s.keeping = incognito ? .incognito : SessionKeeping.initial(role: s.role, parentID: s.parentID, shown: show, about: aboutID)
+        s.ask = ask
         wire(s)
         list.insert(s, at: 0)
         if show { self.show(s) }
@@ -172,7 +174,7 @@ public final class SessionHub {
             send(strategy.message + (first.isEmpty ? "" : "\n\n## The task\n\n" + first), in: s,
                  display: (display ?? (first.isEmpty ? nil : first)).map { "\($0)\n\nStrategy: \(strategy.title)" } ?? "Strategy: \(strategy.title)")
         } else if let message {
-            send(message, in: s, display: display)
+            send(message, in: s, display: display, spoken: spoken, from: from)
         }
         return s
     }
@@ -182,27 +184,57 @@ public final class SessionHub {
     }
 
     /// `attachments` go with the message as pictures (images) and paths; `listed: true` means `text` already
-    /// lists them (sending a message again).
+    /// lists them (sending a message again). `spoken`: said out loud, and the reply is read aloud. `from`: who sent
+    /// it when it isn't the user (`ChatSender`'s labels). While the session works, the message shows at once and
+    /// waits: everything sent meanwhile goes to Claude together when the turn ends, so nothing runs in parallel.
     public func send(_ text: String, in s: WorkSession, display: String? = nil, attachments files: [Attachment] = [],
-                     listed: Bool = false) {
+                     listed: Bool = false, spoken: Bool = false, from: String? = nil) {
+        send(text, in: s, display: display, attachments: files, listed: listed, spoken: spoken, from: from, shown: false)
+    }
+
+    private func send(_ text: String, in s: WorkSession, display: String?, attachments files: [Attachment], listed: Bool,
+                      spoken: Bool, from: String?, shown alreadyShown: Bool) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty else { return }
         if let limit = engine.usage.limit {
             // Nothing gets through until the limit resets; then it goes out after the session carries on.
-            s.inbox.append((text, display ?? trimmed))
+            s.inbox.append((spoken ? SpokenReply.message(text) : text, display ?? trimmed))
             s.limitStopped = true
             s.chat.note("Waits for \(Brain.name)'s limit to reset at \(ClaudeLimit.when(limit.resetsAt ?? limit.resumeAt)), then goes out by itself: \(display ?? trimmed)")
             save()
+            remoteChanged(s)
+            return
+        }
+        if !alreadyShown, s.chat.isRunning, s.chat.isBusy {
+            let shown = display ?? trimmed
+            let item = ClaudeChat.Item(role: .user, text: shown, attachments: files, from: from, spoken: spoken)
+            s.chat.items.append(item)
+            s.queued.append(.init(itemID: item.id, message: .init(text: text, spoken: spoken), display: shown, attachments: files, from: from))
+            s.updated = Date()
+            onSent?(s, files)
+            save()
+            remoteChanged(s)
             return
         }
         s.limitStopped = false
         s.held = false
         if s.space == .plan, s.archived == true { s.archived = nil }
-        if !s.chat.isRunning, !startProcess(for: s) { return }
-        var message = trimmed
+        let fresh = !s.chat.isRunning
+        // Claude keeps no transcript of a session that ran incognito: a new process is told what was said.
+        let forgotten = fresh && s.transcriptMissing
+        let earlier = s.chat.items.map { (role: $0.role.rawValue, text: $0.text) }
+        if fresh, !startProcess(for: s) { return }
+        var message = spoken ? SpokenReply.message(trimmed) : trimmed
+        if !s.queued.isEmpty, !alreadyShown {
+            // Claude stopped before it got to them: they go now, with this one.
+            let waiting = s.queued
+            s.queued = []
+            message = QueuedMessages.combine(waiting.map(\.message) + [.init(text: trimmed, spoken: spoken)])
+        }
+        if forgotten, let recap = IncognitoRecap.text(earlier) { message = recap + message }
         if let subject = s.subject {
             let context = subject.context.replacingOccurrences(of: "This question is about", with: "This session is about")
-            message = "\(context)\n\n\(trimmed)"
+            message = "\(context)\n\n\(message)"
             s.subject = nil
         }
         if let setup = s.pendingSetup {
@@ -232,17 +264,32 @@ public final class SessionHub {
             let first = (display ?? trimmed).components(separatedBy: "\n")[0]
             s.title = first.count > 60 ? String(first.prefix(57)) + "…" : first
         }
-        onSent?(s, files)
+        if !alreadyShown { onSent?(s, files) }
         s.updated = Date()
         let shown = display ?? (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !files.isEmpty ? "" : trimmed)
-        s.chat.send(message, tag: UUID().uuidString, display: shown, attachments: files, images: images)
+        if alreadyShown {
+            s.chat.send(message, tag: UUID().uuidString, show: false, hideReply: false, images: images)
+        } else {
+            s.chat.send(message, tag: UUID().uuidString, display: shown, attachments: files, images: images, from: from, spoken: spoken)
+        }
         save()
+        remoteChanged(s)
+    }
+
+    /// The turn ended: what the user sent meanwhile goes now, as one turn.
+    private func sendQueued(_ s: WorkSession) {
+        let waiting = s.queued
+        s.queued = []
+        guard !waiting.isEmpty else { return }
+        let files = waiting.flatMap(\.attachments)
+        send(QueuedMessages.combine(waiting.map(\.message)), in: s, display: nil, attachments: files, listed: false, spoken: false,
+             from: nil, shown: true)
     }
 
     @discardableResult
     private func startProcess(for s: WorkSession) -> Bool {
-        let resume = s.claudeSessionID != nil
-        let sid = s.claudeSessionID ?? UUID().uuidString.lowercased()
+        let resume = s.claudeSessionID != nil && !s.transcriptMissing
+        let sid = resume ? s.claudeSessionID ?? "" : UUID().uuidString.lowercased()
         let root = engine.rootURL
         let title = s.project.flatMap { engine.index.project($0)?.title }
         let lead = s.parentID.flatMap { id in list.first { $0.id == id } }
@@ -262,6 +309,7 @@ public final class SessionHub {
             return false
         }
         launch.disallowedTools = ["AskUserQuestion"]
+        if s.isIncognito { launch.persist = false }
         if s.isAssistant { launch.mcpConfig = mcpConfig() }
         if s.role != .overseer, let scope = s.project, engine.index.project(scope) != nil {
             launch.environment["KB_SCOPE"] = scope
@@ -276,6 +324,7 @@ public final class SessionHub {
             return false
         }
         s.claudeSessionID = sid
+        s.transcriptMissing = s.isIncognito
         s.chat.send(ClaudeModes.warmup, tag: "connect", show: false)
         return true
     }
@@ -296,6 +345,8 @@ public final class SessionHub {
                 self.crewChanged()
                 if s.limitStopped, isError {
                     // It carries on, with what waits in its inbox, once the limit resets (`resumeAfterLimit`).
+                } else if !s.queued.isEmpty, !s.chat.isBusy {
+                    self.sendQueued(s)
                 } else if !s.inbox.isEmpty, !s.chat.isBusy {
                     let next = s.inbox.removeFirst()
                     self.send(next.text, in: s, display: next.display)
@@ -310,6 +361,9 @@ public final class SessionHub {
                 s.stateSince = Date()
                 self.crewChanged()
             case .exited:
+                if !s.queued.isEmpty {
+                    s.chat.note("\(Brain.name) stopped before it got to the messages that were waiting; they go with your next message.")
+                }
                 self.crewChanged()
             default:
                 break
@@ -359,7 +413,7 @@ public final class SessionHub {
             resumed = true
             if s.chat.isBusy { continue }
             let last = s.chat.lastShown.map { $0.display.count > 300 ? String($0.display.prefix(297)) + "…" : $0.display }
-            send(ClaudeModes.limitReset(lastMessage: last), in: s, display: "Carry on: \(Brain.name)'s limit has reset")
+            send(ClaudeModes.limitReset(lastMessage: last), in: s, display: "Carry on: \(Brain.name)'s limit has reset", from: ChatSender.app)
         }
         if resumed {
             save()
@@ -370,6 +424,13 @@ public final class SessionHub {
     /// Takes back a message: Claude stops if it had started on it. Returns the text and files to put back in the
     /// input box.
     public func cancelMessage(_ item: ClaudeChat.Item, in s: WorkSession) -> (text: String, attachments: [Attachment])? {
+        if let i = s.queued.firstIndex(where: { $0.itemID == item.id }) {
+            let q = s.queued.remove(at: i)
+            s.chat.items.removeAll { $0.id == item.id }
+            save()
+            remoteChanged(s)
+            return (q.display, q.attachments)
+        }
         guard let taken = s.chat.cancel(item) else { return nil }
         if taken.reachedClaude { s.withdrawn = taken.text }
         save()
@@ -405,8 +466,12 @@ public final class SessionHub {
         s.chat.stop()
         s.inbox = []
         s.held = true
-        s.chat.items.append(.init(role: .status, text: "Stopped. Send a message to continue where it left off."))
+        let dropped = s.queued.count
+        s.queued = []
+        s.chat.items.append(.init(role: .status, text: "Stopped. Send a message to continue where it left off."
+            + (dropped == 0 ? "" : dropped == 1 ? " The message that was waiting wasn't sent." : " The \(dropped) messages that were waiting weren't sent.")))
         crewChanged()
+        remoteChanged(s)
     }
 
     /// Stops a session where it is for a factory's pause, keeping the messages waiting for it. Returns whether it
@@ -512,14 +577,20 @@ public final class SessionHub {
     }
     public var leads: [WorkSession] { buildSessions.filter { $0.role == .lead && !isArchived($0) }.sorted { $0.created < $1.created } }
 
-    /// Build's list: leads and single sessions together, newest first; members sit under their lead.
+    /// Build's list: leads and single sessions together, newest first; members sit under their lead. Questions
+    /// (sessions started with Ask Mindmill or a question) have their own list.
     public var topLevelBuildSessions: [WorkSession] {
         let leadIDs = Set(leads.map(\.id))
         let cutoff = Date().addingTimeInterval(-14 * 86_400)
         return buildSessions.filter { s in
-            !isArchived(s) && (s.role == .lead || ((s.role == .solo || (s.role == .member && !leadIDs.contains(s.parentID ?? "")))
+            !s.ask && !isArchived(s) && (s.role == .lead || ((s.role == .solo || (s.role == .member && !leadIDs.contains(s.parentID ?? "")))
                                 && (s.chat.isRunning || s.updated > cutoff)))
         }.sorted { $0.created > $1.created }
+    }
+
+    /// Build's questions: sessions started with Ask Mindmill or a question, most recently used first.
+    public var questionBuildSessions: [WorkSession] {
+        buildSessions.filter { $0.ask && $0.role != .overseer && !isArchived($0) }.sorted { $0.updated > $1.updated }
     }
 
     public func members(of lead: WorkSession) -> [WorkSession] {
@@ -531,7 +602,7 @@ public final class SessionHub {
         let leadIDs = Set(leads.map(\.id))
         let cutoff = Date().addingTimeInterval(-3 * 86_400)
         return buildSessions.filter { s in
-            !isArchived(s) && (s.role == .solo || (s.role == .member && !leadIDs.contains(s.parentID ?? "")))
+            !s.ask && !isArchived(s) && (s.role == .solo || (s.role == .member && !leadIDs.contains(s.parentID ?? "")))
                 && (s.chat.isRunning || s.updated > cutoff)
         }.sorted { $0.updated > $1.updated }
     }

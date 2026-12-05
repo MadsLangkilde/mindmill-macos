@@ -77,7 +77,7 @@ extension SessionHub {
     public func crewSnapshot() -> CrewState {
         let iso = ISO8601DateFormatter()
         let cutoff = Date().addingTimeInterval(-86_400)
-        let listed = buildSessions.filter { $0.role != .solo || $0.chat.isRunning || $0.updated > cutoff }
+        let listed = buildSessions.filter { !$0.isIncognito && ($0.role != .solo || $0.chat.isRunning || $0.updated > cutoff) }
         return CrewState(updated: iso.string(from: Date()), sessions: listed.map { s in
             CrewState.Session(id: s.id, title: s.title, role: s.role, lead: s.parentID, project: s.project, state: s.crewState,
                               activity: s.chat.activity ?? "", strategy: s.strategy, model: s.model,
@@ -440,11 +440,14 @@ extension SessionHub {
     }
 
     public func setArchived(_ s: WorkSession, _ on: Bool) {
+        // Nothing of an incognito session is kept: archiving it is the end of it.
+        if on, s.isIncognito {
+            delete(s)
+            return
+        }
         s.archived = on
         for m in members(of: s) { m.archived = on }
         save()
-        // Nothing of an incognito session is kept: archiving it is the end of it.
-        if on, s.isIncognito { delete(s) }
     }
 
     /// Asks quiet sessions that no PR or work item tracks whether their work is done, a few at a time; each asks the

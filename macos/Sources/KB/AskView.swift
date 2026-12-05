@@ -4,7 +4,8 @@ import KBEngine
 import Observation
 import SwiftUI
 
-/// One Ask conversation for one project, kept alive for follow-ups until "New Conversation".
+/// One Ask conversation for one project, kept alive for follow-ups until "New Conversation". It is saved as it goes
+/// (`AskRecord`), so it can be read and continued after Mindmill restarts, unless it is incognito.
 @MainActor
 @Observable
 final class AskConversation {
@@ -23,19 +24,57 @@ final class AskConversation {
         var picked: Set<String>?
     }
 
+    let id: String
     let project: String
     let chat = ClaudeChat()
     var turns: [Turn] = []
+    let created: Date
     var updated = Date()
     var input = ""
     /// Attached by "Ask Claude about this"; its context goes with the next question.
     var subject: AskSubject?
     /// Source ids switched off for the next question.
     var excluded: Set<String> = []
+    /// Kept nowhere: not saved, not in Plan's list, not in Claude's own history or the prompt history.
+    var incognito = false
+    /// Claude's session from an earlier run, resumed with the next question.
+    private var claudeSessionID: String?
+    /// Something worth saving changed.
+    @ObservationIgnored var onChange: ((AskConversation) -> Void)?
 
-    init(project: String) {
+    init(project: String, incognito: Bool = false) {
+        id = UUID().uuidString.lowercased()
         self.project = project
+        self.incognito = incognito
+        created = Date()
         chat.onEvent = { [weak self] in self?.handle($0) }
+    }
+
+    init(record r: AskRecord) {
+        id = r.id
+        project = r.project
+        created = r.created
+        updated = r.updated
+        claudeSessionID = r.claudeSessionID
+        turns = r.turns.map { t in
+            var turn = Turn(question: t.question, sources: t.sources)
+            turn.raw = t.raw ?? ""
+            turn.answer = t.raw.map(AskAnswer.parse)
+            turn.error = t.error ?? (t.raw == nil ? AskRecord.unanswered : nil)
+            turn.savedAs = t.savedAs
+            turn.viaChoice = t.viaChoice == true
+            turn.picked = t.picked.map(Set.init)
+            return turn
+        }
+        chat.onEvent = { [weak self] in self?.handle($0) }
+    }
+
+    var record: AskRecord {
+        AskRecord(id: id, project: project, claudeSessionID: chat.sessionID ?? claudeSessionID, created: created, updated: updated,
+                  turns: turns.map { t in
+                      AskRecord.Turn(question: t.question, sources: t.sources, raw: t.answer == nil ? nil : t.raw, error: t.error,
+                                     savedAs: t.savedAs, viaChoice: t.viaChoice ? true : nil, picked: t.picked.map { $0.sorted() })
+                  })
     }
 
     /// Answers the choices at the end of an answer: the option shows picked there, and goes to Claude as the next question.
@@ -53,17 +92,19 @@ final class AskConversation {
         let chosen = excluded.isEmpty ? nil : all.filter { !excluded.contains($0) }
         if !chat.isRunning {
             let cwd = ClaudeLaunch.workingDirectory(project: model.index.project(project), root: model.rootURL)
-            guard let launch = model.launch(prompt: ClaudeModes.ask(project), sessionID: UUID().uuidString.lowercased(),
-                                            resume: false, model: model.model(for: .ask), cwd: cwd,
+            let resume = claudeSessionID != nil && !incognito
+            guard var launch = model.launch(prompt: ClaudeModes.ask(project), sessionID: (resume ? claudeSessionID : nil) ?? UUID().uuidString.lowercased(),
+                                            resume: resume, model: model.model(for: .ask), cwd: cwd,
                                             tools: AskTools.allowedTools(sources: configured)) else {
                 model.errorMessage = model.claudeMissingExplanation
                 return
             }
+            if incognito { launch.persist = false }
             do { try chat.start(launch, mode: "ask") } catch {
                 model.errorMessage = "Could not start claude: \(error.localizedDescription)"
                 return
             }
-            chat.send(ClaudeModes.warmup, tag: "connect", show: false)
+            if !resume { chat.send(ClaudeModes.warmup, tag: "connect", show: false) }
         }
         let about = subject
         var turn = Turn(question: about.map { "About “\($0.title)”: \(q)" } ?? q, sources: chosen)
@@ -74,11 +115,7 @@ final class AskConversation {
         subject = nil
         let message = ClaudeModes.askMessage(q, sources: chosen)
         chat.send(about.map { "\($0.context)\n\nQuestion: \(message)" } ?? message, tag: turn.id.uuidString, show: false)
-    }
-
-    func newConversation() {
-        chat.reset()
-        turns = []
+        onChange?(self)
     }
 
     private func handle(_ event: ClaudeEvent) {
@@ -90,6 +127,8 @@ final class AskConversation {
             turns[i].raw = text
             turns[i].answer = AskAnswer.parse(text)
         }
+        updated = Date()
+        onChange?(self)
     }
 
     func saveAsFact(_ turnID: UUID, model: AppModel) {
@@ -108,6 +147,7 @@ final class AskConversation {
             do {
                 let id = try await cli.addInboxFact(project: project, title: title, proposedBy: proposer, reason: "from Ask", body: body)
                 if let j = turns.firstIndex(where: { $0.id == turnID }) { turns[j].savedAs = id.isEmpty ? "inbox" : id }
+                onChange?(self)
                 model.notice = "Proposed as a fact. Approve it in the Inbox."
                 model.reload()
             } catch {
@@ -124,8 +164,9 @@ struct AskWindow: View {
     var body: some View {
         Group {
             if let p = model.project {
-                AskView(conversation: model.conversation(for: p.id), project: p)
-                    .id(p.id)
+                let c = model.conversation(for: p.id)
+                AskView(conversation: c, project: p)
+                    .id(c.id)
             } else {
                 ListEmptyState(title: "No scope", systemImage: "questionmark.bubble")
             }
@@ -150,9 +191,17 @@ struct AskView: View {
                     Text(project.title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if conversation.turns.isEmpty {
+                    Toggle(isOn: $conversation.incognito) { Label("Incognito", systemImage: "eye.slash") }
+                        .toggleStyle(.button)
+                        .help(conversation.incognito ? "Nothing of this conversation is kept. Click to keep it."
+                              : "Keep nothing of this conversation: it isn't saved or listed, and is gone when you start another or quit")
+                } else if conversation.incognito {
+                    Label("Incognito", systemImage: "eye.slash").foregroundStyle(.secondary)
+                        .help("Nothing of this conversation is kept")
+                }
                 Button {
-                    conversation.newConversation()
-                    inputFocused = true
+                    model.newAskConversation(project.id)
                 } label: {
                     Label("New Conversation", systemImage: "square.and.pencil")
                 }
@@ -213,7 +262,7 @@ struct AskView: View {
     }
 
     private func ask() {
-        model.recordPrompt(conversation.input)
+        if !conversation.incognito { model.recordPrompt(conversation.input) }
         conversation.ask(conversation.input, model: model)
     }
 

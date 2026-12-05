@@ -227,8 +227,13 @@ extension AppModel {
             guard let id, let e = EntryID(id) else { throw ActionError("Which meeting?") }
             openMeeting(e)
         case "ask":
-            if let id, id != projectID, index.project(id) != nil { selectProject(id) }
-            openAsk()
+            // A kept conversation, or (from older phones) a scope.
+            if let id, askHistory.contains(where: { $0.id == id }) {
+                openAskConversation(id)
+            } else {
+                if let id, id != projectID, index.project(id) != nil { selectProject(id) }
+                openAsk()
+            }
         case "assistant": Task { _ = await assistantSession(show: true) }
         default: throw ActionError("I can't show \(screen).")
         }

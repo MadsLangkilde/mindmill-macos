@@ -477,6 +477,10 @@ public enum ActionCatalog {
             ]),
             ActionSpec("test.server.stop", "Stop a running dev server.", risk: .destructive,
                        params: [ActionParam("id", "The server's id", required: true)], confirm: "Stop that server?"),
+            ActionSpec("test.stop", "Stop the build of a target that is running.", risk: .destructive,
+                       params: [ActionParam("target", "The target's id from test.status", required: true), scope], confirm: "Stop that build?"),
+            ActionSpec("test.repair", "Fix testing when it misbehaves: stop builds that hang and Gradle's background processes, stop dev servers, read the shell's settings again and look at the tools again.",
+                       risk: .write, params: [scope]),
         ]),
         ActionArea("Projects", [
             ActionSpec("scans.list", "Project scans and what they found."),

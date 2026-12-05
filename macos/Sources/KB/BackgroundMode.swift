@@ -165,6 +165,7 @@ struct MenuBarMenu: View {
         if model.phoneCanStart { Text("Your phone can start Mindmill") }
         Divider()
         SettingsLink { Text("Settings…") }
+        Button("Restart Mindmill") { model.restartApp() }
         Button("Quit Mindmill") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }

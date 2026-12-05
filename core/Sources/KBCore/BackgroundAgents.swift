@@ -10,7 +10,7 @@ public enum BackgroundAgents {
     public static let launcherLabel = "dk.langkilde.kb.launcher"
     public static let loginLabel = "dk.langkilde.kb.login"
     /// Bumped when the script changes, so an installed launcher is rewritten.
-    public static let launcherVersion = 1
+    public static let launcherVersion = 2
     /// The launch argument that opens Mindmill without its window, in the menu bar.
     public static let backgroundArgument = "--background"
 
@@ -40,20 +40,22 @@ public enum BackgroundAgents {
         background ? ["/usr/bin/open", "-g", "-j", "-a", app, "--args", backgroundArgument] : ["/usr/bin/open", "-a", app]
     }
 
-    /// `start` opens Mindmill; `running` succeeds when it runs already. Both are shell commands.
-    public static func launcherScript(keys: String, start: String, running: String) -> String {
+    /// `start` opens Mindmill; `running` succeeds when it runs already; `stop` asks it to quit and `kill` forces it, for
+    /// `RESTART`. All are shell commands.
+    public static func launcherScript(keys: String, start: String, running: String, stop: String, kill: String) -> String {
         """
         #!/bin/bash
         # Mindmill's launcher: launchd runs this for each connection to the launcher port while Settings → General →
-        # Let a paired phone start Mindmill is on. It opens Mindmill for a phone that proves it is paired.
+        # Let a paired phone start Mindmill is on. It opens Mindmill for a phone that proves it is paired, or restarts it.
         # Version: \(launcherVersion)
         keys=\(LidAwake.shellQuoted(keys))
         nonce=$(/usr/bin/openssl rand -hex 16) || exit 0
-        printf 'MINDMILL 1 %s\\n' "$nonce"
+        printf 'MINDMILL \(launcherVersion) %s\\n' "$nonce"
         IFS= read -r -t 10 line || exit 0
         line=${line%$'\\r'}
         case "$line" in
-            "START "*) proof=${line#START } ;;
+            "START "*) verb=start; proof=${line#START } ;;
+            "RESTART "*) verb=restart; proof=${line#RESTART } ;;
             *) echo NO; exit 0 ;;
         esac
         ok=0
@@ -65,6 +67,15 @@ public enum BackgroundAgents {
             done < "$keys"
         fi
         if [ "$ok" != 1 ]; then echo NO; exit 0; fi
+        if [ "$verb" = restart ] && \(running); then
+            \(stop) </dev/null >/dev/null 2>&1
+            i=0
+            while \(running) && [ "$i" -lt 50 ]; do /bin/sleep 0.2; i=$((i + 1)); done
+            if \(running); then \(kill) </dev/null >/dev/null 2>&1; /bin/sleep 1; fi
+            \(start) </dev/null >/dev/null 2>&1
+            echo "OK restarted"
+            exit 0
+        fi
         if \(running); then echo "OK running"; exit 0; fi
         \(start) </dev/null >/dev/null 2>&1
         echo "OK started"
@@ -74,7 +85,7 @@ public enum BackgroundAgents {
 
     public static func launcherScript(keys: URL, app: String) -> String {
         launcherScript(keys: keys.path, start: openCommand(app: app, background: true).map(LidAwake.shellQuoted).joined(separator: " "),
-                       running: "/usr/bin/pgrep -xq Mindmill")
+                       running: "/usr/bin/pgrep -xq Mindmill", stop: "/usr/bin/pkill -x Mindmill", kill: "/usr/bin/pkill -9 -x Mindmill")
     }
 
     public static func launcherPlist(script: URL, port: Int) -> Data {

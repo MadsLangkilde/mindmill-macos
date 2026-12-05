@@ -173,7 +173,7 @@ extension MindmillEngine {
     }
 
     /// Says something in a conversation, starting its brain again if it stopped. Returns the turn's id.
-    public func voiceSay(_ text: String, in c: VoiceConversation) async -> String {
+    public func voiceSay(_ text: String, in c: VoiceConversation) async -> (turn: String, queued: Bool) {
         if !c.chat.isRunning { await bootVoiceBrain(c) }
         return c.say(text)
     }
@@ -263,9 +263,29 @@ extension MindmillEngine {
                                   tools: tools)
         realtimeRelays[c.id] = relay
         let project = c.scope.flatMap { p in index.projects.first { $0.id == p }?.title }
+        c.listen { [weak self, weak c] out in
+            guard let self, let c, case .transcript(let role, let text, true) = out else { return }
+            self.recordSpoken(role: role, text: text, in: c)
+        }
         relay.connect(model: prefs.model(for: provider), key: key, voice: prefs.apiVoice(for: provider),
                       instructions: SessionVoice.instructions(session: s?.title, project: project))
         return c
+    }
+
+    /// Live voice in a session: what the user and the voice model said goes into the session's transcript, so the
+    /// conversation shows all of it. Before a new session exists, it waits in the conversation.
+    func recordSpoken(role: String, text: String, in c: VoiceConversation) {
+        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !said.isEmpty else { return }
+        let item = ClaudeChat.Item(role: role == "user" ? .user : .voice, text: said, spoken: true)
+        guard let s = c.sessionID.flatMap({ sessions.session($0) }) else {
+            c.spokenBeforeSession.append(item)
+            return
+        }
+        s.chat.items.append(item)
+        s.updated = Date()
+        sessions.save()
+        sessions.remoteChanged(s)
     }
 
     /// The tools of live voice in a session; for a new session, the first message starts it.
@@ -276,18 +296,25 @@ extension MindmillEngine {
             let message = (args["message"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !message.isEmpty else { return "Nothing to send: ask the user what they want." }
             if let s {
-                c.sessionFollower.begin(count: s.chat.items.count)
-                sessions.send(SpokenReply.message(message), in: s, display: message)
+                let busyWith = s.chat.isBusy ? c.sessionFollower.requests.last : nil
+                let waits = s.chat.isBusy
+                c.sessionFollower.begin(count: s.chat.items.count, request: message)
+                sessions.send(message, in: s, spoken: true, from: ChatSender.voice)
                 c.sessionFollower.markSent()
-                return SessionVoice.sentResult
+                return waits ? SessionVoice.queuedResult(workingOn: busyWith) : SessionVoice.sentResult
             }
             guard let plan = c.newSession else { return "The session is gone." }
             c.newSession = nil
             if plan.assistant { await sessions.prepareActionEndpoint() }
-            c.sessionFollower.begin(count: 0)
-            let started = sessions.newSession(title: nil, project: plan.project, message: SpokenReply.message(message), display: message,
-                                              about: plan.assistant ? SessionRecord.assistantAbout : nil, show: false, space: plan.space)
+            let first = message.components(separatedBy: "\n")[0]
+            let started = sessions.newSession(title: first.count > 60 ? String(first.prefix(57)) + "…" : first, project: plan.project,
+                                              about: plan.assistant ? SessionRecord.assistantAbout : nil, show: false, space: plan.space,
+                                              ask: plan.ask, incognito: plan.incognito)
             c.sessionID = started.id
+            started.chat.items += c.spokenBeforeSession
+            c.spokenBeforeSession = []
+            c.sessionFollower.begin(count: started.chat.items.count, request: message)
+            sessions.send(message, in: started, spoken: true, from: ChatSender.voice)
             c.sessionFollower.markSent()
             c.emit(.sessionStarted(started.id))
             return SessionVoice.sentResult
@@ -306,7 +333,11 @@ extension MindmillEngine {
         for c in voiceConversations.values where c.sessionID == s.id && c.sessionFollower.following {
             guard let relay = realtimeRelays[c.id] else { continue }
             let items = s.chat.items.map { SessionVoiceFollower.Item(role: $0.role.rawValue, text: $0.text) }
-            for note in c.sessionFollower.update(items: items, busy: s.chat.isBusy) { relay.say(SessionVoice.prompt(note)) }
+            let open = c.sessionFollower.requests
+            // Messages waiting for the turn go as soon as it ends: until they're answered too, it isn't done.
+            for note in c.sessionFollower.update(items: items, busy: s.chat.isBusy || !s.queued.isEmpty) {
+                relay.say(SessionVoice.prompt(note, requests: open))
+            }
         }
     }
 
@@ -336,7 +367,8 @@ extension MindmillEngine {
             let new: NewSessionPlan? = p["newSession"].flatMap { n in
                 guard case .object = n else { return nil }
                 return NewSessionPlan(space: n["space"]?.string == "build" ? .build : .plan, project: p["scope"]?.string ?? scope,
-                                      assistant: n["assistant"]?.bool == true)
+                                      assistant: n["assistant"]?.bool == true, ask: n["ask"]?.bool == true,
+                                      incognito: n["incognito"]?.bool == true)
             }
             if id != nil || new != nil {
                 sessions.loadIfNeeded()
@@ -389,7 +421,8 @@ extension MindmillEngine {
         m.register("voice.say") { [unowned self] _, p in
             guard let c = p["conversation"]?.string.flatMap({ voiceConversations[$0] }), let text = p["text"]?.string, !text.isEmpty
             else { throw RemoteError.badParams("conversation and text") }
-            return ["turn": .string(await voiceSay(text, in: c))]
+            let said = await voiceSay(text, in: c)
+            return ["turn": .string(said.turn), "queued": .bool(said.queued)]
         }
         m.register("voice.interrupt") { [unowned self] _, p in
             guard let c = p["conversation"]?.string.flatMap({ voiceConversations[$0] }) else { throw RemoteError.badParams("conversation") }

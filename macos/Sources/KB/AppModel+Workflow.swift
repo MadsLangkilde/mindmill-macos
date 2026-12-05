@@ -293,11 +293,54 @@ extension AppModel {
 
     // MARK: Ask
 
+    /// The scope's Ask conversation: the open one, else the last one if it is from today, else a new one.
     func conversation(for project: String) -> AskConversation {
         if let c = askConversations[project] { return c }
-        let c = AskConversation(project: project)
-        askConversations[project] = c
+        let recent = askHistory.first { $0.project == project && Calendar.current.isDateInToday($0.updated) }
+        let c = recent.map(AskConversation.init(record:)) ?? AskConversation(project: project)
+        return keepAsk(c)
+    }
+
+    private func keepAsk(_ c: AskConversation) -> AskConversation {
+        c.onChange = { [weak self] in self?.saveAsk($0) }
+        askConversations[c.project] = c
         return c
+    }
+
+    /// Leaves the open conversation (it stays in the list unless it was incognito) and starts another, incognito
+    /// again if that one was.
+    func newAskConversation(_ project: String) {
+        let old = askConversations[project]
+        old?.chat.stop()
+        _ = keepAsk(AskConversation(project: project, incognito: old?.incognito ?? false))
+    }
+
+    /// Opens a kept conversation in the Ask window, in its scope.
+    func openAskConversation(_ id: String) {
+        guard let r = askHistory.first(where: { $0.id == id }) else { return }
+        if askConversations[r.project]?.id != id {
+            askConversations[r.project]?.chat.stop()
+            _ = keepAsk(AskConversation(record: r))
+        }
+        if projectID != r.project, index.project(r.project) != nil { selectProject(r.project) }
+        openAsk()
+    }
+
+    var askStoreURL: URL { AppPaths.instanceData.appendingPathComponent("ask.json") }
+
+    func loadAskHistory() { askHistory = AskStore.load(from: askStoreURL) }
+
+    func saveAsk(_ c: AskConversation) {
+        guard !c.incognito, !c.turns.isEmpty else { return }
+        AskStore.upsert(c.record, into: &askHistory)
+        askHistory.sort { $0.updated > $1.updated }
+        try? AskStore.save(askHistory, to: askStoreURL)
+    }
+
+    func deleteAsk(_ id: String) {
+        askHistory.removeAll { $0.id == id }
+        if let c = askConversations.values.first(where: { $0.id == id }) { newAskConversation(c.project) }
+        try? AskStore.save(askHistory, to: askStoreURL)
     }
 
     /// Enabled sources for a project: its own, then the global ones.

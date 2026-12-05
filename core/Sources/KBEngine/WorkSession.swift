@@ -45,6 +45,8 @@ public final class WorkSession: Identifiable {
     /// Goes in front of the next message: the user went incognito, or saved it after all.
     public var keepingNote: String?
     public var isIncognito: Bool { keeping == .incognito }
+    /// Claude kept no transcript of its last process (it ran incognito), so it can't be resumed.
+    @ObservationIgnored public var transcriptMissing = false
     /// When the current state began, for "working 3m" in the overview.
     public var stateSince = Date()
     @ObservationIgnored public var createdItemsCache: (count: Int, ids: [Int]) = (-1, [])
@@ -57,6 +59,18 @@ public final class WorkSession: Identifiable {
     public var limitStopped = false
     /// What became of its pull request once it was merged or closed; its line stays in the conversation.
     public var prOutcome: PROutcome?
+    /// Started with Ask Mindmill or a question: kept, but listed under Questions, apart from the work sessions.
+    public var ask = false
+    /// Messages the user sent while it worked: shown already, sent together when the turn ends (`QueuedMessages`).
+    public var queued: [Queued] = []
+
+    public struct Queued {
+        public var itemID: UUID
+        public var message: QueuedMessages.Message
+        public var display: String
+        public var attachments: [Attachment]
+        public var from: String?
+    }
     /// The reply that ended with a bare question the engine already asked the session to put as options.
     @ObservationIgnored var openQuestionAsked: UUID?
 
@@ -82,9 +96,12 @@ public final class WorkSession: Identifiable {
         folders = record.folders ?? []
         limitStopped = record.limitStopped ?? false
         keeping = record.keeping
+        transcriptMissing = record.claudeSessionID == nil && !record.messages.isEmpty
+        ask = record.ask ?? false
         chat.showsTools = true
         chat.items = record.messages.map {
-            ClaudeChat.Item(role: ClaudeChat.Role(rawValue: $0.role) ?? .status, text: $0.text, attachments: $0.attachments ?? [], at: $0.at)
+            ClaudeChat.Item(role: ClaudeChat.Role(rawValue: $0.role) ?? .status, text: $0.text, attachments: $0.attachments ?? [], at: $0.at,
+                            from: $0.from, spoken: $0.spoken ?? false)
         }
         prOutcome = record.prOutcome
         if let o = prOutcome {
@@ -99,13 +116,17 @@ public final class WorkSession: Identifiable {
     }
 
     private var baseRecord: SessionRecord {
-        SessionRecord(id: id, title: title, project: project, claudeSessionID: claudeSessionID,
+        SessionRecord(id: id, title: title, project: project, claudeSessionID: transcriptMissing ? nil : claudeSessionID,
                       workingDirectory: workingDirectory.path, created: created, updated: updated, extraTools: extraTools,
-                      messages: chat.items.filter { $0.role != .status }.map { .init(role: $0.role.rawValue, text: $0.text, attachments: $0.attachments.isEmpty ? nil : $0.attachments, at: $0.at) },
+                      messages: chat.items.filter { $0.role != .status }.map {
+                          .init(role: $0.role.rawValue, text: $0.text, attachments: $0.attachments.isEmpty ? nil : $0.attachments, at: $0.at,
+                                from: $0.from, spoken: $0.spoken ? true : nil)
+                      },
                       role: role, parentID: parentID, strategy: strategy, model: model, about: about,
                       strategyOffered: strategyOffered, space: space, archived: archived,
                       researchOffered: researchOffered ? true : nil, brief: brief,
-                      folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping)
+                      folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping,
+                      ask: ask ? true : nil)
     }
 
     /// The last assistant message, when the conversation is waiting on the user.
@@ -160,7 +181,8 @@ public final class WorkSession: Identifiable {
     public var isResearchSession: Bool { about?.hasPrefix("research:") == true }
 
     public var planKind: PlanSessionKind {
-        PlanSessions.kind(title: title, about: about, firstMessage: chat.items.first { $0.role == .user }?.text ?? "")
+        if ask { return .questions }
+        return PlanSessions.kind(title: title, about: about, firstMessage: chat.items.first { $0.role == .user }?.text ?? "")
     }
 
     public func matches(_ query: String) -> Bool {

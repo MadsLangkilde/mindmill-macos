@@ -533,7 +533,8 @@ public final class NetworkCenter {
                 throw RemoteError.notFound("No such session.")
             }
             guard permissions(g, f).contains(.answer) else { throw forbidden() }
-            let result = try await engine.call(method, ["id": p["id"] ?? .null, "text": p["text"] ?? .null], from: client)
+            let result = try await engine.call(method, ["id": p["id"] ?? .null, "text": p["text"] ?? .null,
+                                                        "from": .string(ChatSender.person(g.name))], from: client)
             engine.factories.note(f.id, "\(g.name) replied to a session from \(client.guestDevice).")
             return result
         default:

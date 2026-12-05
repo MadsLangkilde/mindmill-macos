@@ -6,8 +6,9 @@ import Observation
 @MainActor
 @Observable
 public final class ClaudeChat {
-    /// `limit`: the turn stopped because a usage limit is reached, once per stop.
-    public enum Role: String { case user, assistant, error, status, tool, limit }
+    /// `limit`: the turn stopped because a usage limit is reached, once per stop. `voice`: what live voice's voice
+    /// model said out loud; shown, never sent to Claude.
+    public enum Role: String { case user, assistant, error, status, tool, limit, voice }
 
     public struct Item: Identifiable, Equatable {
         public let id = UUID()
@@ -18,13 +19,26 @@ public final class ClaudeChat {
         public var attachments: [Attachment] = []
         /// When it was sent or arrived; nil for a message restored from before times were kept.
         public var at: Date?
+        /// Who sent a user message when it wasn't the user (`ChatSender`'s labels); nil for the user's own.
+        public var from: String?
+        /// Said out loud: the user's words in live voice, or the voice model's.
+        public var spoken = false
 
-        public init(role: Role, text: String, tag: String? = nil, attachments: [Attachment] = [], at: Date? = Date()) {
+        public init(role: Role, text: String, tag: String? = nil, attachments: [Attachment] = [], at: Date? = Date(),
+                    from: String? = nil, spoken: Bool = false) {
             self.role = role
             self.text = text
             self.tag = tag
             self.attachments = attachments
             self.at = at
+            self.from = from
+            self.spoken = spoken
+        }
+
+        /// Who sent it when it wasn't the user, with the message without its sender line.
+        public var sender: ChatSender? {
+            role == .voice ? ChatSender(name: "Voice", kind: .voice, body: text)
+                : role == .user ? ChatSender.of(role: role.rawValue, text: text, from: from) : nil
         }
     }
 
@@ -82,8 +96,14 @@ public final class ClaudeChat {
     public init() {}
 
     public func start(_ launch: ClaudeLaunch, mode: String) throws {
+        Self.log("[\(mode)] start: \(([launch.executable.path] + launch.arguments.map { $0.count > 80 ? String($0.prefix(80)) + "…" : $0 }).joined(separator: " ")) cwd=\(launch.workingDirectory.path)")
+        try start(process: ClaudeSubprocess(launch), mode: mode)
+    }
+
+    /// Starts on a process the caller made; tests pass a fake one.
+    func start(process: ClaudeProcess, mode: String) throws {
         stop()
-        let s = ClaudeSession(process: ClaudeSubprocess(launch))
+        let s = ClaudeSession(process: process)
         session = s
         self.mode = mode
         sessionID = nil
@@ -96,7 +116,6 @@ public final class ClaudeChat {
                 self.handle(event, from: s)
             }
         }
-        Self.log("[\(mode)] start: \(([launch.executable.path] + launch.arguments.map { $0.count > 80 ? String($0.prefix(80)) + "…" : $0 }).joined(separator: " ")) cwd=\(launch.workingDirectory.path)")
         try s.start()
         isRunning = true
     }
@@ -105,14 +124,14 @@ public final class ClaudeChat {
     /// `display` is what the transcript shows instead of `text` (a short label for a long prompt).
     /// `hideReply` keeps the reply out too; it defaults to hiding it when the message is hidden.
     public func send(_ text: String, tag: String? = nil, show: Bool = true, hideReply: Bool? = nil, display: String? = nil,
-              attachments: [Attachment] = [], images: [ImageBlock] = []) {
+              attachments: [Attachment] = [], images: [ImageBlock] = [], from: String? = nil, spoken: Bool = false) {
         guard let session, isRunning else {
             lastError = "\(Brain.name) is not running."
             return
         }
         Self.log("[\(mode ?? "-")] send \(tag ?? "-"): \(text.prefix(160))")
         if show {
-            items.append(Item(role: .user, text: display ?? text, tag: tag, attachments: attachments))
+            items.append(Item(role: .user, text: display ?? text, tag: tag, attachments: attachments, from: from, spoken: spoken))
             lastShown = (text, display ?? text, tag, attachments)
             retry.clear()
             if let tag { pendingTags.insert(tag) }

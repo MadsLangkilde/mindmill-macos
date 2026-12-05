@@ -116,7 +116,7 @@ import Testing
         let started = dir.appendingPathComponent("started-\(UUID().uuidString)")
         let script = dir.appendingPathComponent("launcher.sh")
         try BackgroundAgents.launcherScript(keys: keys.path, start: "/usr/bin/touch \(LidAwake.shellQuoted(started.path))",
-                                            running: running ? "true" : "false").write(to: script, atomically: true, encoding: .utf8)
+                                            running: running ? "true" : "false", stop: "true", kill: "true").write(to: script, atomically: true, encoding: .utf8)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [script.path]
@@ -131,8 +131,8 @@ import Testing
             first.append(chunk)
         }
         let greeting = String(decoding: first, as: UTF8.self).trimmingCharacters(in: .newlines)
-        #expect(greeting.hasPrefix("MINDMILL 1 "))
-        let nonce = String(greeting.dropFirst("MINDMILL 1 ".count))
+        #expect(greeting.hasPrefix("MINDMILL 2 "))
+        let nonce = String(greeting.dropFirst("MINDMILL 2 ".count))
         #expect(nonce.count == 32)
         input.fileHandleForWriting.write(Data((answer(nonce) + "\n").utf8))
         let rest = output.fileHandleForReading.readDataToEndOfFile()

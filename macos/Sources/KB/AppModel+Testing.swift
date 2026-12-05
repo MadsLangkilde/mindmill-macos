@@ -15,6 +15,19 @@ extension AppModel {
 
     func detectTestTargets(_ scope: String) { engine.tests.detectTargets(scope) }
 
+    func stopTestBuild(_ targetID: String) { engine.tests.stop(targetID) }
+
+    /// Fix Testing: stops what hangs and reads the shell's settings and this Mac's tools again.
+    func repairTesting(scope: String?) async {
+        guard !testRepairing else { return }
+        testRepairing = true
+        testRepairDone = nil
+        let did = await engine.tests.repair(scope: scope)
+        testRepairing = false
+        testRepairDone = did
+        if let scope { await runCompatibilityCheck(scope, force: true) }
+    }
+
     /// The scopes Test offers for the open scope: itself, or the platform scopes in an Overview or product scope.
     var testScopeChoices: [String] { TestScopes.choices(for: projectID, in: index) }
 

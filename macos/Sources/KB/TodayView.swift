@@ -587,8 +587,8 @@ extension ChatTranscript {
 extension ClaudeChat.Item {
     var timeEntry: TranscriptTimes.Entry {
         let side: TranscriptTimes.Side = switch role {
-        case .user: .user
-        case .assistant, .error, .limit: .reply
+        case .user: sender == nil ? .user : .reply
+        case .assistant, .error, .limit, .voice: .reply
         case .status, .tool: .other
         }
         return .init(at: at, side: side)
@@ -602,12 +602,16 @@ struct ChatBubble: View {
 
     var body: some View {
         switch item.role {
-        case .user:
-            VStack(alignment: .trailing, spacing: 4) {
-                if !item.attachments.isEmpty { MessageAttachments(attachments: item.attachments) }
-                if !item.text.isEmpty { UserMessageView(text: item.text, minLeading: 40) }
+        case .user, .voice:
+            if let sender = item.sender {
+                CrewMessageView(sender: sender, spoken: item.spoken, minTrailing: 40)
+            } else {
+                VStack(alignment: .trailing, spacing: 4) {
+                    if !item.attachments.isEmpty { MessageAttachments(attachments: item.attachments) }
+                    if !item.text.isEmpty { UserMessageView(text: item.text, minLeading: 40, spoken: item.spoken) }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
             if MarkdownBlocks.parse(item.text).contains(where: { if case .choices = $0 { return true } else { return false } }) {
                 MarkdownDocument(text: item.text, choices: choose.map { pick in

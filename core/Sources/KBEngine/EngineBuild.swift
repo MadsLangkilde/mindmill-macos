@@ -137,7 +137,12 @@ extension MindmillEngine {
         if s.space == .plan {
             o["kind"] = .string(s.planKind.rawValue)
             o["kindTitle"] = .string(s.planKind.title)
+        } else if s.ask {
+            o["kind"] = .string(PlanSessionKind.questions.rawValue)
+            o["kindTitle"] = .string(PlanSessionKind.questions.title)
         }
+        if s.ask { o["ask"] = true }
+        if !s.queued.isEmpty { o["queued"] = .number(Double(s.queued.count)) }
         if let origin = PlanSessions.origin(about: s.about) { o["origin"] = .string(origin) }
         if s.role == .member, let lead = s.parentID { o["lead"] = .string(lead) }
         if let k = s.keeping { o["keeping"] = .string(k.rawValue) }
@@ -271,12 +276,8 @@ extension MindmillEngine {
             sessions.loadIfNeeded()
             guard let s = sessions.session(p["id"]?.string), let text = p["text"]?.string, !text.isEmpty else { throw RemoteError.badParams("id and text") }
             if let limit = usage.limit { throw RemoteError(code: "limited", message: limit.text(brain: Brain.name)) }
-            if p["spoken"]?.bool == true {
-                sessions.send(SpokenReply.message(text), in: s, display: text)
-            } else {
-                sessions.send(text, in: s)
-            }
-            return ["sent": true]
+            sessions.send(text, in: s, spoken: p["spoken"]?.bool == true, from: p["from"]?.string)
+            return ["sent": true, "queued": .bool(!s.queued.isEmpty)]
         }
 
         m.register("session.new") { [unowned self] _, p in
@@ -284,10 +285,10 @@ extension MindmillEngine {
             let assistant = p["assistant"]?.bool == true && space == .plan
             if assistant { await sessions.prepareActionEndpoint() }
             let message = p["message"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            let spoken = p["spoken"]?.bool == true && message != nil
-            let s = sessions.newSession(title: p["title"]?.string, project: p["scope"]?.string ?? scope,
-                                        message: spoken ? message.map(SpokenReply.message) : message, display: spoken ? message : nil,
-                                        about: assistant ? SessionRecord.assistantAbout : nil, show: false, space: space)
+            let s = sessions.newSession(title: p["title"]?.string, project: p["scope"]?.string ?? scope, message: message,
+                                        about: assistant ? SessionRecord.assistantAbout : nil, show: false, space: space,
+                                        ask: p["ask"]?.bool == true, incognito: p["incognito"]?.bool == true,
+                                        spoken: p["spoken"]?.bool == true)
             return ["id": .string(s.id)]
         }
 
@@ -671,8 +672,14 @@ extension MindmillEngine {
 extension MindmillEngine {
     /// A transcript item for the phones: `at` (ISO 8601) only when the time is known.
     static func itemJSON(_ item: ClaudeChat.Item) -> JSONValue {
-        var o: [String: JSONValue] = ["role": .string(item.role.rawValue), "text": .string(item.text)]
+        let role = item.role == .voice ? ClaudeChat.Role.assistant : item.role
+        var o: [String: JSONValue] = ["role": .string(role.rawValue), "text": .string(item.text)]
         if let at = item.at { o["at"] = .string(ISO8601DateFormatter().string(from: at)) }
+        if item.spoken || item.role == .voice { o["spoken"] = true }
+        if let sender = item.sender {
+            o["from"] = ["name": .string(sender.name), "kind": .string(sender.kind.rawValue)]
+            o["body"] = .string(sender.body)
+        }
         return .object(o)
     }
 }

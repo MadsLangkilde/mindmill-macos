@@ -76,12 +76,19 @@ final class AppModel {
     /// The instances in kb's config; `instance` is the open one.
     var instances = InstanceList(instances: [MindmillInstance(id: MindmillInstance.mainID, name: "Main", root: KBConfig.defaultRootPath)],
                                  current: MindmillInstance.mainID)
-    /// Asked for at quit: Mindmill opens again on it (`relaunchIfSwitching`).
+    /// Asked for at quit: Mindmill opens again on it (`relaunchIfAsked`).
     @ObservationIgnored var pendingInstance: MindmillInstance?
+    /// Restarting: Mindmill opens again once it has quit.
+    @ObservationIgnored var restarting = false
+    /// The phone restarted it knowing an entry's changes would be lost: quit without asking to save them.
+    @ObservationIgnored var discardOnQuit = false
     @ObservationIgnored var relaunchInBackground = false
     /// Why a background switch (login item, launcher) isn't in place, for Settings.
     var backgroundProblem: String?
     var notice: String?
+    /// Fix Testing is running; then what it did.
+    var testRepairing = false
+    var testRepairDone: [String]?
 
     /// Bumped on every reload, so views holding their own state can refresh from disk.
     var indexVersion: Int { engine.indexVersion }
@@ -172,6 +179,8 @@ final class AppModel {
     /// Meetings created with "Prepare with Claude", started when their window opens.
     var pendingPrepare: Set<EntryID> = []
     var askConversations: [String: AskConversation] = [:]
+    /// The Ask window's kept conversations, newest first.
+    var askHistory: [AskRecord] = []
     /// When the goal coach of each goal last had a message, so Plan → Sessions lists it.
     var goalCoachUpdated: [String: Date] {
         get { engine.plan.goalCoachUpdated }
@@ -415,6 +424,8 @@ final class AppModel {
         engine.instance = open
         instances = list
         engine.onSwitchInstance = { [weak self] in self?.switchInstance(to: $0, askFirst: false) }
+        engine.onRestart = { [weak self] force in self?.restartForPhone(force: force) }
+        loadAskHistory()
         engine.platform.presenter = self
         engine.platform.actionEndpoint = actionServer
         engine.myNames = { [weak self] in self?.myNames ?? [] }

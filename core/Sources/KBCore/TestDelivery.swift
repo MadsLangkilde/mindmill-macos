@@ -27,6 +27,8 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
     public var fix: TestFix?
     /// The build this one is the fixed version of.
     public var fixes: String?
+    /// Why it failed and what to try, for a failed one.
+    public var diagnosis: TestDiagnosis?
 
     public init(id: String = UUID().uuidString.prefix(10).lowercased(), scope: String, target: String, kind: DeliveryKind, title: String,
                 created: Date = Date(), state: State = .building) {
@@ -87,6 +89,7 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let number { d["number"] = .number(Double(number)) }
         if let fixes { d["fixes"] = .string(fixes) }
         if let fix { d["fix"] = fix.json }
+        if state == .failed, let diagnosis { d["diagnosis"] = diagnosis.json }
         return .object(d)
     }
 

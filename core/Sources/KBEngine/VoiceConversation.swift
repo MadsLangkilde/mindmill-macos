@@ -25,11 +25,17 @@ public struct NewSessionPlan: Equatable, Sendable {
     public var project: String?
     /// Plan's assistant, which can do what the app can.
     public var assistant: Bool
+    /// Started with Ask Mindmill: listed under Questions.
+    public var ask: Bool
+    /// Kept nowhere.
+    public var incognito: Bool
 
-    public init(space: SessionSpace, project: String?, assistant: Bool) {
+    public init(space: SessionSpace, project: String?, assistant: Bool, ask: Bool = false, incognito: Bool = false) {
         self.space = space
         self.project = project
         self.assistant = assistant && space == .plan
+        self.ask = ask
+        self.incognito = incognito
     }
 }
 
@@ -72,6 +78,13 @@ public final class VoiceConversation: Identifiable {
     /// The session to start once the user asks for something, until it exists.
     @ObservationIgnored public var newSession: NewSessionPlan?
     @ObservationIgnored public var sessionFollower = SessionVoiceFollower()
+    /// What was said in live voice before its new session existed; it goes into the session once it starts.
+    @ObservationIgnored public var spokenBeforeSession: [ClaudeChat.Item] = []
+    /// What the user said while the brain answered: it goes as one turn once the answer is done.
+    @ObservationIgnored private var waiting: [String] = []
+    @ObservationIgnored private var waitingTurn: String?
+    /// The turn Claude is running now, from `turnStarted`: text of any other turn isn't spoken.
+    @ObservationIgnored private var runningTag: String?
 
     public init(scope: String?) {
         self.scope = scope
@@ -104,17 +117,38 @@ public final class VoiceConversation: Identifiable {
 
     public var isBusy: Bool { turn != nil }
 
-    /// Sends what the user said; the reply comes back as sentences while it is written.
-    public func say(_ text: String) -> String {
-        if let turn { chat.interrupt(tag: turn) }
-        let t = "v-" + UUID().uuidString.prefix(8).lowercased()
+    /// Sends what the user said; the reply comes back as sentences while it is written. While an answer is under way
+    /// it waits (`queued`), with anything else said meanwhile, and goes as one turn when that answer is done.
+    public func say(_ text: String) -> (turn: String, queued: Bool) {
+        emit(.userSaid(text))
+        if turn != nil {
+            let t = waitingTurn ?? Self.newTurn()
+            waitingTurn = t
+            waiting.append(text)
+            return (t, true)
+        }
+        let t = Self.newTurn()
+        start(text, turn: t)
+        return (t, false)
+    }
+
+    private static func newTurn() -> String { "v-" + UUID().uuidString.prefix(8).lowercased() }
+
+    private func start(_ text: String, turn t: String) {
         turn = t
         chunker = SpeechChunker()
         replyText = ""
-        emit(.userSaid(text))
         emit(.state(.thinking))
         chat.send(text, tag: t)
-        return t
+    }
+
+    /// What was said during the last answer, now that it's done.
+    private func sendWaiting() {
+        guard turn == nil, let t = waitingTurn, !waiting.isEmpty else { return }
+        let text = QueuedMessages.combine(waiting.map { .init(text: $0) })
+        waiting = []
+        waitingTurn = nil
+        start(text, turn: t)
     }
 
     @ObservationIgnored private var asks: [String: CheckedContinuation<String, Never>] = [:]
@@ -132,13 +166,15 @@ public final class VoiceConversation: Identifiable {
         guard let t = turn else { return }
         chat.interrupt(tag: t)
         turn = nil
-        emit(.state(.listening))
+        if waiting.isEmpty { emit(.state(.listening)) } else { sendWaiting() }
     }
 
     public func handle(_ event: ClaudeEvent) {
         switch event {
+        case .turnStarted(let tag):
+            runningTag = tag
         case .textDelta(let piece):
-            guard let t = turn else { return }
+            guard let t = turn, runningTag == nil || runningTag == t else { return }
             replyText += piece
             for s in chunker.add(piece) { emit(.sentence(turn: t, index: chunker.count - 1, text: s)) }
         case .turnResult(let text, let isError, let tag):
@@ -158,11 +194,14 @@ public final class VoiceConversation: Identifiable {
                 emit(.done(turn: t, text: SpeechChunker.plain(text.isEmpty ? replyText : text)))
             }
             turn = nil
+            sendWaiting()
         case .exited:
             for (_, waiting) in asks { waiting.resume(returning: "The brain stopped.") }
             asks = [:]
-            if turn != nil { emit(.error("The voice brain stopped. Say something to start it again.")) }
+            if turn != nil || !waiting.isEmpty { emit(.error("The voice brain stopped. Say something to start it again.")) }
             turn = nil
+            waiting = []
+            waitingTurn = nil
         default:
             break
         }

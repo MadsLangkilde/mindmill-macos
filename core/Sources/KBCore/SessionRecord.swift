@@ -8,11 +8,17 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         public var attachments: [Attachment]?
         /// When it was sent or arrived; nil for messages saved before times were kept.
         public var at: Date?
-        public init(role: String, text: String, attachments: [Attachment]? = nil, at: Date? = nil) {
+        /// Who sent it when it wasn't the user (`ChatSender`'s labels).
+        public var from: String?
+        /// Said out loud.
+        public var spoken: Bool?
+        public init(role: String, text: String, attachments: [Attachment]? = nil, at: Date? = nil, from: String? = nil, spoken: Bool? = nil) {
             self.role = role
             self.text = text
             self.attachments = attachments
             self.at = at
+            self.from = from
+            self.spoken = spoken
         }
     }
 
@@ -55,15 +61,18 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var prOutcome: PROutcome?
     /// Whether the user keeps it; nil (sessions from before the choice existed, and ones started by Mindmill) is saved.
     public var keeping: SessionKeeping?
+    /// Started with Ask Mindmill or a question: listed under Questions, apart from the work sessions.
+    public var ask: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
                 messages: [Message] = [], role: SessionRole = .solo, parentID: String? = nil, strategy: String? = nil,
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
-                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil) {
+                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil) {
         self.keeping = keeping
         self.limitStopped = limitStopped
+        self.ask = ask
         self.brief = brief
         self.folders = folders
         self.archived = archived
@@ -90,7 +99,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
         case prOutcome
-        case limitStopped, keeping
+        case limitStopped, keeping, ask
     }
 
     public init(from decoder: Decoder) throws {
@@ -118,6 +127,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         limitStopped = try c.decodeIfPresent(Bool.self, forKey: .limitStopped)
         prOutcome = (try? c.decodeIfPresent(PROutcome.self, forKey: .prOutcome)) ?? nil
         keeping = try? c.decodeIfPresent(SessionKeeping.self, forKey: .keeping)
+        ask = try c.decodeIfPresent(Bool.self, forKey: .ask)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.
