@@ -202,7 +202,12 @@ private struct WaitingSessionCard: View {
                     Button(whole ? "Show less" : "Show the whole message") { whole.toggle() }
                         .buttonStyle(.link).font(.caption)
                 }
-                MarkdownDocument(text: whole ? last.text : (tail.cut ? "…\n\n" : "") + tail.text, choices: choices(for: last.id))
+                let shown = whole ? last.text : (tail.cut ? "…\n\n" : "") + tail.text
+                let open = model.previewOpener(waiting, last)
+                if let open, !shown.contains("```preview") {
+                    ChoicePreviewsCard(titles: ChoicePreview.all(in: last.text).map(\.title), open: open)
+                }
+                MarkdownDocument(text: shown, choices: choices(for: last.id), previews: open)
                     .textSelection(.enabled)
             }
             HStack(alignment: .bottom, spacing: 8) {

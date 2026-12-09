@@ -349,7 +349,7 @@ struct WorkItemActionsMenu: View {
             Button(session.crewState == .working ? "Implementing… Open in Build" : "Open Session in Build") { model.openSession(session) }
         } else if item.canStart {
             Divider()
-            Button("Implement…") { model.startImplement(item.asMyWork, show: false) }
+            Button(item.asMyWork.start.button) { model.startImplement(item.asMyWork, show: false) }
         } else if !item.isFinished {
             Divider()
             Button("Continue in Build…") { model.continueItem(item.asMyWork) }

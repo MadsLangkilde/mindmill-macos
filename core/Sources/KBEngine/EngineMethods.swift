@@ -93,6 +93,23 @@ extension MindmillEngine {
             return ["entries": .array(factProposals(project: scope).map(RemotePayloads.entrySummary))]
         }
 
+        m.register("facts.pending") { [unowned self] _, _ in
+            ["entries": .array(pendingFacts().map(pendingFactJSON))]
+        }
+
+        m.register("facts.decide") { [unowned self] _, p in
+            let id = try entryParam(p)
+            guard let e = index.entry(id), e.isFactProposal || e.isFactChange else { throw RemoteError.badParams("id: no such fact waiting") }
+            let approve = p["decision"]?.string == "approve"
+            if e.isFactChange {
+                try await resolveFactChange(id, how: approve ? "update" : "keep")
+                return ["done": true, "message": .string(approve ? "Changed the fact." : "Kept the fact as it was.")]
+            }
+            if approve { _ = try await cli.approveInbox(id) } else { try await cli.rejectInbox(id) }
+            reload()
+            return ["done": true, "message": .string(approve ? "Added the fact." : "Declined it.")]
+        }
+
         m.register("app.structure") { [unowned self] _, p in appStructure(scope: p["scope"]?.string) }
 
         m.register("kb.run") { [unowned self] _, p in

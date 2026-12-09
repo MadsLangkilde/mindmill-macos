@@ -26,6 +26,10 @@ public final class WorkSession: Identifiable {
     public var strategyOffered: Bool
     public var space: SessionSpace
     public var archived: Bool?
+    /// When it was archived, for cleaning up the archive.
+    public var archivedAt: Date?
+    /// Shown with the item it is about rather than with the Plan sessions, until the user saves it there.
+    public var attached = false
     public var researchOffered: Bool
     /// What the user asked for when starting it, pinned at the top of the session instead of shown as a message.
     public var brief: String?
@@ -33,7 +37,10 @@ public final class WorkSession: Identifiable {
     public var folders: [String] = []
     /// Started with Quick Start: unlisted and not kept until something is written in it.
     public var quickDraft = false
-    public var isEmptyDraft: Bool { quickDraft && chat.items.isEmpty && !chat.isBusy }
+    /// Nothing was ever written in it: it isn't listed or kept, and leaving it drops it.
+    public var isEmptyDraft: Bool {
+        (quickDraft || keeping == .undecided) && !chat.items.contains { $0.role == .user } && !chat.isBusy
+    }
     /// Messages from other sessions that arrived during a turn; each is sent when the turn ends.
     public var inbox: [(text: String, display: String)] = []
     /// How to work (a strategy, sessions to start), sent in front of the first message.
@@ -57,6 +64,8 @@ public final class WorkSession: Identifiable {
     public var held = false
     /// A usage limit stopped its work: it carries on by itself once the limit resets.
     public var limitStopped = false
+    /// A question it sent the overview session for the user; it shows here too until answered in either place.
+    public var overviewAsk: OverviewAsk?
     /// What became of its pull request once it was merged or closed; its line stays in the conversation.
     public var prOutcome: PROutcome?
     /// Started with Ask Mindmill or a question: kept, but listed under Questions, apart from the work sessions.
@@ -91,6 +100,8 @@ public final class WorkSession: Identifiable {
         strategyOffered = record.strategyOffered
         space = record.space
         archived = record.archived
+        archivedAt = record.archivedAt
+        attached = record.attached ?? false
         researchOffered = record.researchOffered ?? false
         brief = record.brief
         folders = record.folders ?? []
@@ -126,7 +137,7 @@ public final class WorkSession: Identifiable {
                       strategyOffered: strategyOffered, space: space, archived: archived,
                       researchOffered: researchOffered ? true : nil, brief: brief,
                       folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping,
-                      ask: ask ? true : nil)
+                      ask: ask ? true : nil, archivedAt: archivedAt, attached: attached ? true : nil)
     }
 
     /// The last assistant message, when the conversation is waiting on the user.
@@ -140,8 +151,12 @@ public final class WorkSession: Identifiable {
     public var crewState: CrewSessionState {
         if chat.isBusy { return .working }
         if !chat.denials.isEmpty { return .blocked }
-        if let last = chat.items.last(where: { $0.role == .assistant || $0.role == .user }), last.role == .assistant {
-            if OpenQuestion.waitsOnUser(last.text) { return .waiting }
+        if overviewAsk != nil { return .waiting }
+        // The same rule as `waitingChoices` and the phones: an error or a note after the question means it isn't the
+        // thing on screen to answer any more.
+        if let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant,
+           OpenQuestion.waitsOnUser(last.text) {
+            return .waiting
         }
         return chat.isRunning ? .idle : .stopped
     }
@@ -179,6 +194,8 @@ public final class WorkSession: Identifiable {
     }
 
     public var isResearchSession: Bool { about?.hasPrefix("research:") == true }
+    /// Research and notes keep their session as long as they exist.
+    public var keptWithItsEntry: Bool { isResearchSession || about?.hasPrefix("note:") == true }
 
     public var planKind: PlanSessionKind {
         if ask { return .questions }

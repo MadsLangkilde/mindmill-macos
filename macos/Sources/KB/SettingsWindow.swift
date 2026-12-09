@@ -140,6 +140,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppSettingsKeys.launchMode) private var launchMode = ""
     @AppStorage(AppSettingsKeys.autoMorning) private var autoMorning = true
     @AppStorage(AppSettingsKeys.calendarMinutes) private var calendarMinutes = 30
+    @AppStorage(ArchiveCleanup.key) private var archiveDays = ArchiveCleanup.defaultDays
 
     var body: some View {
         Form {
@@ -157,6 +158,13 @@ struct GeneralSettingsView: View {
                     Text("Only at launch and on demand").tag(0)
                 }
                 .onChange(of: calendarMinutes) { _, _ in model.scheduleSyncTimer() }
+            }
+            Section("Sessions") {
+                Picker("Delete archived sessions", selection: $archiveDays) {
+                    ForEach(ArchiveCleanup.choices, id: \.self) { Text(ArchiveCleanup.title($0)).tag($0) }
+                }
+                Text("Counted from when a session was archived. Research and note sessions stay as long as their entry does. An archived session whose conversation is gone is removed sooner.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("In the Background") { BackgroundSettings() }
             Section("Finding things") {

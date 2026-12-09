@@ -17,15 +17,13 @@ public struct TestJob {
     public var step: (String) -> Void
 }
 
-/// What came of a `TestJob`: the delivery as it ended, screenshots for the review card, or why it failed.
+/// What came of a `TestJob`: the delivery as it ended, or why it failed.
 public struct TestJobResult {
     public var delivery: TestDelivery
-    public var images: [(title: String, file: URL)] = []
     public var failure: String?
 
-    public init(delivery: TestDelivery, images: [(title: String, file: URL)] = [], failure: String? = nil) {
+    public init(delivery: TestDelivery, failure: String? = nil) {
         self.delivery = delivery
-        self.images = images
         self.failure = failure
     }
 }
@@ -40,16 +38,15 @@ public protocol TestPlatform: AnyObject {
     /// Everything this machine has for testing; nil to use the engine's portable look.
     func gatherFacts(environment: [String: String]) async -> TestEnvironmentFacts?
     func deliver(_ job: TestJob) async -> TestJobResult
-    /// A screenshot of a web page, for a review card; nil when this machine can't take one.
-    func snapshot(_ url: URL, into dir: URL, name: String) async -> URL?
 }
 
 /// Testing in the engine: what each scope's repositories build (targets), what this machine can do with them, and
-/// deliveries to the phone with review cards. `TestCenter` holds the state; this does the work.
+/// deliveries to the phone. `TestCenter` holds the state; this does the work.
 @MainActor
 public final class TestRunner {
     /// The look at this machine under way, which a second caller waits for instead of going on without it.
     private var gatherTask: Task<Void, Never>?
+    private var snapshots: [String: Task<TestSources.Checkout?, Never>] = [:]
     /// Kinds only a Mac can build.
     public static let appleKinds: Set<DeliveryKind> = [.iosDevice, .iosLink, .testflight]
 
@@ -232,6 +229,9 @@ public final class TestRunner {
         if let copy = await sessionCopy(session, repo: m.repo) {
             m.repo = copy.path
             app?.repo = copy.path
+        } else if session == nil, center.store[scope].latestMain, let latest = await mainSnapshot(repo: m.repo) {
+            m.repo = latest.path
+            app?.repo = latest.path
         }
         let cwd = m.type == .android ? app.map(directory) ?? directory(m) : directory(m)
         let env = environment
@@ -551,12 +551,80 @@ public final class TestRunner {
         return TestSources.sessionCopy(TestSources.checkouts(porcelain: r.output), reported: s.folders, texts: texts)
     }
 
+    /// Mindmill's own copy of `repo` at the latest commit of the remote's main branch, fetched first: a detached git
+    /// worktree outside the repository, so the project's folder, its branch and its uncommitted work stay as they are.
+    /// The small ignored files a build needs (`local.properties`, `.env`…) are copied over from the project's folder.
+    /// Nil when `repo` isn't a git repository with a remote, or its main branch can't be found: then the folder is
+    /// built as it is.
+    public func mainSnapshot(repo: String) async -> TestSources.Checkout? {
+        if let running = snapshots[repo] { return await running.value }
+        let task = Task { await makeSnapshot(repo: repo) }
+        snapshots[repo] = task
+        defer { snapshots[repo] = nil }
+        return await task.value
+    }
+
+    private func makeSnapshot(repo: String) async -> TestSources.Checkout? {
+        let env = environment
+        func git(_ dir: String, _ args: String, timeout: TimeInterval = 30) async -> TestShell.Result {
+            await TestShell.run("git -C \(ProjectDetector.shellQuote(dir)) \(args)", environment: env, timeout: timeout)
+        }
+        let top = await git(repo, "rev-parse --show-toplevel")
+        guard top.code == 0, await git(repo, "remote get-url origin").code == 0 else { return nil }
+        let root = top.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = await git(root, "fetch --quiet --prune origin", timeout: 120)
+        guard let main = await mainBranch(root) else { return nil }
+        let folder = center.root.deletingLastPathComponent().appendingPathComponent(TestSources.snapshotFolder)
+        let wt = folder.appendingPathComponent(TestSources.snapshotName(repo: root)).path
+        let q = ProjectDetector.shellQuote(wt)
+        if FileManager.default.fileExists(atPath: wt + "/.git") {
+            guard await git(wt, "checkout --quiet --detach --force origin/\(main)", timeout: 120).code == 0 else { return nil }
+        } else {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(atPath: wt)
+            _ = await git(root, "worktree prune")
+            guard await git(root, "worktree add --quiet --detach \(q) origin/\(main)", timeout: 300).code == 0 else { return nil }
+        }
+        let ignored = await git(root, "ls-files --others --ignored --exclude-standard --directory", timeout: 60).output
+        for file in TestSources.carriedFiles(ignored) {
+            let from = URL(fileURLWithPath: root).appendingPathComponent(file)
+            guard let size = (try? FileManager.default.attributesOfItem(atPath: from.path))?[.size] as? Int, size <= 512 * 1024 else { continue }
+            let to = URL(fileURLWithPath: wt).appendingPathComponent(file)
+            try? FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: to)
+            try? FileManager.default.copyItem(at: from, to: to)
+        }
+        // A target in a folder of the repository builds from the same folder in the copy.
+        let sub = repo.hasPrefix(root + "/") ? String(repo.dropFirst(root.count)) : ""
+        return TestSources.Checkout(path: wt + sub, branch: main)
+    }
+
+    /// The remote's default branch of the repository at `root`, from what was last fetched.
+    func mainBranch(_ root: String) async -> String? {
+        let env = environment
+        let q = ProjectDetector.shellQuote(root)
+        let head = await TestShell.output("git -C \(q) symbolic-ref --short refs/remotes/origin/HEAD", environment: env, timeout: 10)
+        let branches = await TestShell.output("git -C \(q) branch -r --format='%(refname:short)'", environment: env, timeout: 10) ?? ""
+        return TestSources.defaultBranch(originHead: head, remoteBranches: branches.split(separator: "\n").map(String.init))
+    }
+
     /// The branch the project's own folder is on, for "This Mac's version (main)".
     public func localBranch(_ scope: String) async -> String? {
         guard let repo = center.store[scope].targets.first?.repo else { return nil }
         let r = await TestShell.run("git -C \(ProjectDetector.shellQuote(repo)) branch --show-current", environment: environment, timeout: 10)
         let b = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
         return r.code == 0 && !b.isEmpty ? b : nil
+    }
+
+    /// What a build nobody's work asked for builds: the latest main, or the project's folder as it is.
+    public func ownSource(_ scope: String) async -> (latest: Bool, branch: String?, title: String) {
+        if center.store[scope].latestMain, let repo = center.store[scope].targets.first?.repo,
+           await TestShell.output("git -C \(ProjectDetector.shellQuote(repo)) remote get-url origin", environment: environment, timeout: 10) != nil,
+           let main = await mainBranch(repo) {
+            return (true, main, "The latest \(main)")
+        }
+        let branch = await localBranch(scope)
+        return (false, branch, "This Mac's version" + (branch.map { " (\($0))" } ?? ""))
     }
 
     /// The sessions with their own copy of one of the scope's repositories, for "Build from" under Test.
@@ -574,7 +642,7 @@ public final class TestRunner {
         return out
     }
 
-    /// Builds, tests and delivers one target as its method says, then sends the phone a review card.
+    /// Builds, tests and delivers one target as its method says.
     @discardableResult
     public func deliver(scope: String, targetID: String, session: String? = nil, factory: String? = nil, workItem: Int? = nil,
                         fixing: String? = nil) async -> TestDelivery? {
@@ -593,20 +661,32 @@ public final class TestRunner {
             center.logs[targetID] = String(log.suffix(60000))
             if let logDir, !log.isEmpty { try? log.write(to: logDir.appendingPathComponent(TestCenter.logFile), atomically: true, encoding: .utf8) }
         }
-        // A session's delivery builds the version in its own copy of the code, when it has one.
+        // A session's delivery builds the version in its own copy of the code, when it has one; a build nobody's work
+        // asked for builds the latest main.
         let copy = await sessionCopy(session, repo: t.repo)
-        if let copy { t.repo = copy.path }
+        var latest: TestSources.Checkout?
+        if let copy {
+            t.repo = copy.path
+        } else if session == nil, factory == nil, center.store[scope].latestMain {
+            center.working[targetID] = "Fetching the latest main…"
+            latest = await mainSnapshot(repo: t.repo)
+            if let latest { t.repo = latest.path }
+        }
         if center.facts.gathered == nil { await gatherFacts() }
         let methodID = t.method ?? t.adapter.recommended(currentFacts)
         let method = t.adapter.method(methodID) ?? TestAdapters.preview
         var d = TestDelivery(scope: scope, target: t.id, kind: method.kind,
-                             title: t.title + (copy.flatMap { $0.branch }.map { " · \($0)" } ?? ""))
+                             title: t.title + ((copy ?? latest).flatMap { $0.branch }.map { " · \($0)" } ?? ""))
         d.session = session
         d.copy = copy?.path
         d.fixes = fixedBuild(fixing, session: session, target: targetID)
         d = center.update(d)
         if let fixes = d.fixes { linkFix(fixes, to: d) }
-        defer { if let fixes = d.fixes { linkFix(fixes, to: d) } }
+        removeReplaced(by: d)
+        defer {
+            if let fixes = d.fixes { linkFix(fixes, to: d) }
+            removeReplaced(by: d)
+        }
         let dir = center.folder(d.id)
         logDir = dir
         let cwd = directory(t)
@@ -651,13 +731,10 @@ public final class TestRunner {
                     + ((XcodeSchemes.firstError(log) ?? tests?.lines.first).map { " First failure: \($0)" } ?? "")
                 d.diagnosis = TestDiagnosis.of(message: d.message, log: log, ending: ending, machine: engine.platform.machineWord)
                 center.update(d)
-                await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
-                                     factory: factory, workItem: workItem, note: d.message)
                 return d
             }
         }
 
-        var images: [(title: String, file: URL)] = []
         switch method.kind {
         case .apk:
             step("Building the APK…")
@@ -675,10 +752,7 @@ public final class TestRunner {
             d.file = dest.lastPathComponent
             d.size = data.count
             d.sha256 = DeliveryFiles.sha256(data)
-            if let emulator = currentFacts.devices.first(where: { $0.kind == .androidEmulator && $0.booted }) {
-                step("Taking screenshots on the emulator…")
-                if let shot = await androidScreenshot(apk: dest, serial: emulator.id, into: dir) { images.append(("App", shot)) }
-            }
+            if let v = await apkVersion(apk) { (d.versionName, d.versionCode) = v }
 
         case .url:
             step("Starting the dev server…")
@@ -690,16 +764,6 @@ public final class TestRunner {
             let host = f.tailscaleName ?? f.tailscaleIP ?? f.lanIP ?? "localhost"
             let page = t.pages.first.map { $0.hasPrefix("/") ? $0 : "/" + $0 } ?? "/"
             d.url = "http://\(host):\(port)\(page)"
-            if let platform {
-                step("Taking a screenshot…")
-                for (i, p) in (t.pages.isEmpty ? ["/"] : Array(t.pages.prefix(3))).enumerated() {
-                    let path = p.hasPrefix("/") ? p : "/" + p
-                    if let url = URL(string: "http://localhost:\(port)\(path)"),
-                       let shot = await platform.snapshot(url, into: dir, name: "page\(i).png") {
-                        images.append((path == "/" ? "Home" : path, shot))
-                    }
-                }
-            }
 
         case .preview:
             step("Building and testing…")
@@ -712,8 +776,6 @@ public final class TestRunner {
                 d.diagnosis = TestDiagnosis.of(message: d.message, log: log, ending: ending, machine: engine.platform.machineWord)
                 center.update(d)
                 engine.report(d.message ?? "")
-                await sendReviewCard(scope: scope, target: t, delivery: nil, tests: tests, images: [], session: session,
-                                     factory: factory, workItem: workItem, note: d.message)
                 return d
             }
 
@@ -724,7 +786,6 @@ public final class TestRunner {
             let result = await platform.deliver(job)
             d = result.delivery
             if let failure = result.failure { return failed(&d, failure) }
-            images += result.images
         }
 
         if control.isStopped { return failed(&d, TestDiagnosis.stoppedMessage) }
@@ -734,9 +795,34 @@ public final class TestRunner {
             remote.broadcast("test.delivery", event, platform: d.platform)
             if d.state == .ready { d.state = .sent; center.update(d) }
         }
-        await sendReviewCard(scope: scope, target: t, delivery: d, tests: tests, images: images, session: session, factory: factory,
-                             workItem: workItem, note: d.message)
         return d
+    }
+
+    /// Removes a build that isn't building, with its files, and tells the phones.
+    public func remove(_ id: String) {
+        guard center.deliveries.first(where: { $0.id == id })?.state != .building, center.remove(id) else { return }
+        remote.broadcast("test.removed", ["id": .string(id)])
+    }
+
+    /// Drops the earlier builds `d` takes the place of and tells the phones.
+    private func removeReplaced(by d: TestDelivery) {
+        for id in center.removeReplaced(by: d) { remote.broadcast("test.removed", ["id": .string(id)]) }
+    }
+
+    /// The version a Gradle build gave the APK: from the `output-metadata.json` beside it, else `aapt2 dump badging`.
+    private func apkVersion(_ apk: URL) async -> (name: String?, code: String?)? {
+        let meta = apk.deletingLastPathComponent().appendingPathComponent("output-metadata.json")
+        if let data = try? Data(contentsOf: meta), let v = BuildVersion.fromOutputMetadata(data, apk: apk.lastPathComponent) { return v }
+        guard let aapt = aapt2() else { return nil }
+        let r = await TestShell.run("\(TestShell.quote(aapt)) dump badging \(TestShell.quote(apk.path))", environment: environment, timeout: 30)
+        return BuildVersion.fromBadging(r.output)
+    }
+
+    /// `aapt2` from the newest build-tools in the Android SDK.
+    private func aapt2() -> String? {
+        let buildTools = URL(fileURLWithPath: environment["ANDROID_HOME"] ?? "").appendingPathComponent("build-tools")
+        guard let tools = ((try? FileManager.default.contentsOfDirectory(atPath: buildTools.path)) ?? []).sorted().last else { return nil }
+        return buildTools.appendingPathComponent(tools).appendingPathComponent("aapt2").path
     }
 
     private func failed(_ d: inout TestDelivery, _ message: String, report: Bool = true) -> TestDelivery {
@@ -1024,92 +1110,6 @@ public final class TestRunner {
         return (try? await URLSession.shared.data(for: r)) != nil
     }
 
-    // MARK: Screenshots
-
-    private func androidScreenshot(apk: URL, serial: String, into dir: URL) async -> URL? {
-        let env = environment
-        let sdk = URL(fileURLWithPath: env["ANDROID_HOME"] ?? "")
-        let buildTools = sdk.appendingPathComponent("build-tools")
-        guard let tools = ((try? FileManager.default.contentsOfDirectory(atPath: buildTools.path)) ?? []).sorted().last else { return nil }
-        let aapt = buildTools.appendingPathComponent(tools).appendingPathComponent("aapt2").path
-        let pkg = await TestShell.run("\(TestShell.quote(aapt)) dump packagename \(TestShell.quote(apk.path))", environment: env, timeout: 30)
-            .output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pkg.isEmpty, !pkg.contains(" ") else { return nil }
-        let shot = dir.appendingPathComponent("android.png")
-        let cmd = "adb -s \(serial) install -r \(TestShell.quote(apk.path)) && adb -s \(serial) shell monkey -p \(pkg) -c android.intent.category.LAUNCHER 1 && sleep 4 && adb -s \(serial) exec-out screencap -p > \(TestShell.quote(shot.path))"
-        let r = await TestShell.run(cmd, environment: env, timeout: 180)
-        return r.code == 0 && FileManager.default.fileExists(atPath: shot.path) ? shot : nil
-    }
-
-    // MARK: Review cards
-
-    public func sendReviewCard(scope: String, target: TestTarget, delivery: TestDelivery?, tests: TestRunSummary?,
-                               images: [(title: String, file: URL)], session: String?, factory: String?, workItem: Int?, note: String?) async {
-        var card = TestReviewCard(scope: scope, target: target.id, title: workItem.map { "#\($0) · \(target.title)" } ?? target.title,
-                                  summary: "", workItem: workItem, session: session, factory: factory, tests: tests, delivery: delivery?.id)
-        let dir = center.folder(card.id)
-        for img in images {
-            let name = img.file.lastPathComponent
-            try? FileManager.default.copyItem(at: img.file, to: dir.appendingPathComponent(name))
-            card.images.append(.init(title: img.title, path: name))
-        }
-        let previous = center.cards.first { $0.target == target.id }
-        for copy in card.compare(with: previous) {
-            let from = center.root.appendingPathComponent(previous?.id ?? "").appendingPathComponent(copy.from)
-            try? FileManager.default.copyItem(at: from, to: dir.appendingPathComponent(copy.to))
-        }
-        let cwd = session.flatMap { engine.sessions.session($0)?.workingDirectory } ?? URL(fileURLWithPath: target.repo)
-        let diff = await TestShell.run("git diff --stat HEAD 2>/dev/null | tail -15", cwd: cwd, environment: environment, timeout: 20).output
-        var summary = [note, diff.isEmpty ? nil : "Changes:\n" + diff.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.joined(separator: "\n\n")
-        if summary.isEmpty { summary = "A new build of \(target.title)." }
-        card.summary = summary
-        if delivery == nil || delivery?.phoneKind == nil { card.actions.removeAll { $0 == "install" } }
-        if session == nil && factory == nil { card.actions.removeAll { $0 == "pause" || $0 == "change" } }
-        card.platform = delivery?.platform
-        center.add(card)
-        remote.broadcast("review.card", card.json, platform: card.platform)
-        // Only a session's or factory's work waits for a verdict; a build someone asked for shows on Test as it goes.
-        guard session != nil || factory != nil else { return }
-        if let note = PushNote.from(event: "review.card", data: card.json) { remote.sendPush(note) }
-        engine.platform.notifier?.notify(title: "Ready for review", body: card.title, action: "review")
-    }
-
-    /// The phone's (or the desktop's) answer to a review card.
-    public func respond(_ id: String, action: String, text: String?) async -> String {
-        guard let card = center.cards.first(where: { $0.id == id }) else { return "That card is gone." }
-        center.respond(id, action)
-        let hub = engine.sessions
-        let s = card.session.flatMap { hub.session($0) }
-        switch action {
-        case "approve":
-            if let fid = card.factory, let sid = card.session,
-               let q = engine.factories.factory(fid)?.run?.openQuestions.last(where: { $0.sessionID == sid }) {
-                engine.factories.answer(fid, q.id, answer: "Approved after testing the build on my phone.")
-                return "Approved. The factory carries on."
-            }
-            if let s { hub.send("I tested the build on my phone and approve it. Carry on.", in: s); return "Approved. The session carries on." }
-            return "Approved."
-        case "pause":
-            if let fid = card.factory { engine.factories.pause(fid); return "Paused the factory." }
-            if let s { hub.stop(s); return "Stopped the session." }
-            return "Nothing to pause."
-        case "change":
-            guard let s, let text, !text.isEmpty else { return "Say what to change." }
-            hub.send("From testing the build on my phone: \(text)", in: s)
-            return "Sent to the session."
-        case "install":
-            if let did = card.delivery, let d = center.deliveries.first(where: { $0.id == did }), let event = d.event {
-                remote.broadcast("test.delivery", event, platform: d.platform)
-                return "Sent the build again."
-            }
-            guard let target = card.target else { return "Nothing to install." }
-            Task { await deliver(scope: card.scope, targetID: target, session: card.session, factory: card.factory, workItem: card.workItem) }
-            return "Building it again."
-        default:
-            return "I don't know \(action)."
-        }
-    }
-
     // MARK: Status
 
     /// Detects the scope's targets the first time its status is asked for (a project-wide scope covers its scopes'
@@ -1195,7 +1195,7 @@ public final class TestRunner {
 
     /// Registers the testing methods and actions; `engine.tests` (and its saved state) is only read when one is called.
     static func register(on engine: MindmillEngine) {
-        engine.methods.register(["test.status", "test.download", "test.installed", "test.send", "test.log", "test.sources", "test.fix",
+        engine.methods.register(["test.status", "test.download", "test.installed", "test.send", "test.log", "test.sources", "test.fix", "test.remove",
                                  "preview.get", "review.list", "review.respond"]) { method in
             { [unowned engine] client, p in try await engine.tests.call(method, p, from: client) }
         }
@@ -1301,6 +1301,12 @@ public final class TestRunner {
             remote.sendDelivery(event, platform: d.platform)
             return ["sent": true, "platform": d.platform.map(JSONValue.string) ?? .null]
 
+        case "test.remove":
+            guard let id = p["delivery"]?.string, let d = center.deliveries.first(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
+            guard d.state != .building else { throw RemoteError(code: "failed", message: "It's still building. Remove it when it's done.") }
+            remove(id)
+            return ["removed": true]
+
         case "test.log":
             guard let id = p["delivery"]?.string, let d = center.deliveries.first(where: { $0.id == id }) else { throw RemoteError.notFound("No such build") }
             if d.state == .building, let live = center.controls[d.target]?.output {
@@ -1314,9 +1320,9 @@ public final class TestRunner {
         case "test.sources":
             guard let scope = p["scope"]?.string ?? engine.scope else { throw RemoteError.badParams("scope") }
             detectIfNeeded(scope)
-            let local = await localBranch(scope)
+            let own = await ownSource(scope)
             let sessions = await sessionsWithCopies(scope)
-            return ["local": ["branch": local.map(JSONValue.string) ?? .null],
+            return ["local": ["branch": own.branch.map(JSONValue.string) ?? .null, "latest": .bool(own.latest), "title": .string(own.title)],
                     "sessions": .array(sessions.map { s in
                         ["id": .string(s.session.id), "title": .string(SessionTitle.split(s.session.title).text),
                          "branch": s.branch.map(JSONValue.string) ?? .null]
@@ -1344,12 +1350,10 @@ public final class TestRunner {
             }
 
         case "review.list":
-            let scope = p["scope"]?.string
-            return ["cards": .array(center.cards.filter { scope == nil || $0.scope == scope }.prefix(30).map(\.json))]
+            return ["cards": []]
 
         case "review.respond":
-            guard let id = p["card"]?.string, let action = p["action"]?.string else { throw RemoteError.badParams("card and action") }
-            return ["speech": .string(await respond(id, action: action, text: p["text"]?.string))]
+            return ["speech": "Builds aren't approved any more: test it, then tell the session what to change."]
 
         default:
             throw RemoteError(code: "unknown_method", message: "Mindmill on this \(engine.platform.machineWord) doesn't know \(method). Update it.")

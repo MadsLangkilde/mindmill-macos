@@ -141,6 +141,14 @@ public enum DeliveryKind: String, Codable, Sendable {
     case iosLink
     /// Uploaded to TestFlight.
     case testflight
+
+    /// An app build with a version name and code; websites and previews have none.
+    public var hasVersion: Bool {
+        switch self {
+        case .apk, .iosDevice, .iosLink, .testflight: return true
+        case .url, .preview: return false
+        }
+    }
 }
 
 public struct TestMethod: Equatable, Sendable, Identifiable {

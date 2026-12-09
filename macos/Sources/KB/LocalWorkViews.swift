@@ -356,7 +356,10 @@ struct LocalItemEditor: View {
                 if let s = model.sessions(forKey: key).first {
                     Button("Open in Build") { model.openSession(s) }
                 } else {
-                    Button { implement(item) } label: { Label("Implement…", systemImage: "play.fill") }
+                    Button { implement(item) } label: {
+                        Label(WorkStart.of(type: item.kind == .bug ? "bug" : "pbi", title: item.title, tags: item.tags).button,
+                              systemImage: "play.fill")
+                    }
                         .buttonStyle(.borderedProminent)
                         .help("Start it in Build with its description, acceptance criteria and tasks")
                 }

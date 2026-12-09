@@ -8,8 +8,29 @@ struct MeetingsView: View {
     let project: KBProject
     @State private var selected = KBDate.today()
     @State private var month = MonthGrid.month(of: KBDate.today())
+    @AppStorage("meetingsShowNotes") private var showNotes = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Show", selection: $showNotes) {
+                Text("Calendar").tag(false)
+                Text("Notes").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .help("The meetings by day, or the notes and summaries written in them, newest first")
+            if showNotes {
+                MeetingNotesList(project: project)
+            } else {
+                calendar
+            }
+        }
+        .navigationSubtitle(showNotes ? "Meeting Notes" : "Meetings")
+    }
+
+    @ViewBuilder private var calendar: some View {
         let every = model.index.entries(project: project.id, section: .meetings)
         let query = model.listQuery(.section(.meetings))
         let picked = model.tagSelection(.meetings)
@@ -55,7 +76,6 @@ struct MeetingsView: View {
             }
             .listStyle(.inset)
         }
-        .navigationSubtitle("Meetings")
         .onChange(of: model.selectedEntryID) { _, id in
             // Opening a meeting from elsewhere (Today, search) shows its day.
             guard let id, id.section == .meetings, let e = model.index.entry(id), KBDate.isISODate(e.date), e.date != selected else { return }

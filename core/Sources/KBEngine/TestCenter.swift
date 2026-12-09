@@ -3,7 +3,7 @@ import KBCore
 import KBEngine
 import Observation
 
-/// The Test menu's state: each scope's plan, what this machine has, deliveries and review cards.
+/// The Test menu's state: each scope's plan, what this machine has, and deliveries.
 @MainActor
 @Observable
 public final class TestCenter {
@@ -20,7 +20,6 @@ public final class TestCenter {
     /// What stops each of those, and has what it printed so far.
     @ObservationIgnored public var controls: [String: TestShell.Control] = [:]
     public var deliveries: [TestDelivery] = []
-    public var cards: [TestReviewCard] = []
     /// The last build number per `scope/target`.
     @ObservationIgnored var numbers: [String: Int] = [:]
     /// The scope the Test view shows, and a type to put first when a prompt opened it. Remembered across launches;
@@ -43,7 +42,7 @@ public final class TestCenter {
 
     nonisolated public static var historyURL: URL { folder.appendingPathComponent("history.json") }
 
-    /// Where deliveries, review cards and their history are kept, and the testing plans.
+    /// Where deliveries and their history are kept, and the testing plans.
     public let root: URL
     public let storeURL: URL
     var historyURL: URL { root.appendingPathComponent("history.json") }
@@ -112,23 +111,26 @@ public final class TestCenter {
         return deliveries.first { $0.id == d.id } ?? d
     }
 
-    public func add(_ card: TestReviewCard) {
-        cards.insert(card, at: 0)
-        if cards.count > 40 {
-            for old in cards.dropFirst(40) { try? FileManager.default.removeItem(at: root.appendingPathComponent(old.id)) }
-            cards = Array(cards.prefix(40))
-        }
+    /// Drops a build and its files; the build numbers go on counting from it. False when there is no such build.
+    @discardableResult
+    public func remove(_ id: String) -> Bool {
+        guard deliveries.contains(where: { $0.id == id }) else { return false }
+        deliveries.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(id))
         saveHistory()
+        return true
     }
 
-    public func respond(_ id: String, _ response: String) {
-        if let i = cards.firstIndex(where: { $0.id == id }) { cards[i].response = response }
-        saveHistory()
+    /// Drops the earlier builds `d` takes the place of (`TestDelivery.replaces`); returns their ids.
+    @discardableResult
+    public func removeReplaced(by d: TestDelivery) -> [String] {
+        let gone = deliveries.filter { d.replaces($0) }.map(\.id)
+        for id in gone { remove(id) }
+        return gone
     }
 
     private struct History: Codable {
         var deliveries: [TestDelivery]
-        var cards: [TestReviewCard]
         /// The last build number per `scope/target`, kept when old builds are dropped.
         var numbers: [String: Int]?
     }
@@ -137,7 +139,7 @@ public final class TestCenter {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let data = try? e.encode(History(deliveries: deliveries, cards: cards, numbers: numbers)) { try? data.write(to: historyURL, options: .atomic) }
+        if let data = try? e.encode(History(deliveries: deliveries, numbers: numbers)) { try? data.write(to: historyURL, options: .atomic) }
     }
 
     private func loadHistory() {
@@ -152,8 +154,21 @@ public final class TestCenter {
             d.diagnosis = TestDiagnosis.of(message: d.message, log: "", ending: nil)
             return d
         }
-        cards = h.cards
         numbers = h.numbers ?? [:]
+        dropReviewCards(data)
+    }
+
+    /// Review cards are gone: an older history's cards and their folders are removed.
+    private func dropReviewCards(_ data: Data) {
+        struct Old: Decodable {
+            struct Card: Decodable { var id: String }
+            var cards: [Card]?
+        }
+        guard let ids = (try? JSONDecoder().decode(Old.self, from: data))?.cards?.map(\.id), !ids.isEmpty else { return }
+        for id in ids where !id.isEmpty && !id.contains("/") && !id.contains("..") {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(id))
+        }
+        saveHistory()
     }
 
     public func stopServers() {

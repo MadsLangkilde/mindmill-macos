@@ -22,9 +22,12 @@ public enum WorkItemTurn: Equatable, Sendable {
     }
 
     /// What the card's button says.
-    public var buttonTitle: String {
+    public var buttonTitle: String { buttonTitle(.implement) }
+
+    /// What the card's button says, for an item implemented or investigated.
+    public func buttonTitle(_ start: WorkStart) -> String {
         switch self {
-        case .implementing: return "Implementing…"
+        case .implementing: return start == .investigate ? "Investigating…" : "Implementing…"
         case .needsYou(let label): return label
         case .waitingForOthers, .paused: return "Open Session"
         }

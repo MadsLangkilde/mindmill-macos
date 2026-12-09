@@ -256,8 +256,13 @@ extension SessionHub {
         let skill = fast ? "implement-fast" : "implement"
         let ref = "work item #\(item.id) (“\(item.title)”)"
         let hasSkill = repoHasSkill(skill, project: item.project)
+        let start = item.start
+        let local = engine.tracker.kind(item.project) == "local"
         var message: String
-        if engine.tracker.kind(item.project) == "local" {
+        if start == .investigate {
+            let brief = local ? { let t = LocalTracker.load(scope: item.project, root: engine.rootURL); return t.item(item.id).map(t.brief) }() : nil
+            message = WorkStart.investigateMessage(ref: ref, id: item.id, scope: item.project, local: local, brief: brief)
+        } else if local {
             let tracker = LocalTracker.load(scope: item.project, root: engine.rootURL)
             let brief = tracker.item(item.id).map(tracker.brief) ?? ref
             let done = "When it is done, move it on with `kb work set \(item.id) --state Done --scope \(item.project)` (and its tasks the same way as you finish them)."
@@ -274,14 +279,15 @@ extension SessionHub {
                 : "Implement \(ref): read it (`kb tracker item \(item.id)`), propose a plan and ask me to approve it with choices, then implement with tests. Ask before committing, pushing or opening a pull request."
         }
         if let strategy {
-            message += "\n\n" + ImplementWay.strategyNote(strategy, skill: hasSkill ? skill : nil, fast: fast)
+            message += "\n\n" + ImplementWay.strategyNote(strategy, skill: hasSkill && start == .implement ? skill : nil,
+                                                          fast: fast && start == .implement)
         }
         if let note = engine.tracker.markWorkStarted(item.id, scope: item.project, ref: ref) { message = note + "\n\n" + message }
         let s = newSession(title: "#\(item.id) \(item.title)", project: item.project, message: message,
-                           display: "\(fast ? "Implement Fast" : "Implement") #\(item.id): \(item.title)",
+                           display: "\(start == .investigate ? "Start" : fast ? "Implement Fast" : "Implement") #\(item.id): \(item.title)",
                            model: strategy.flatMap { $0.leadModel.isEmpty ? nil : $0.leadModel },
                            strategy: strategy, about: item.sessionKey, show: show, space: .build)
-        if !show { engine.report("Implementing #\(item.id) in Build. Click Implementing… to open it.") }
+        if !show { engine.report("\(start == .investigate ? "Started" : "Implementing") #\(item.id) in Build. Click its button to open it.") }
         return s
     }
 

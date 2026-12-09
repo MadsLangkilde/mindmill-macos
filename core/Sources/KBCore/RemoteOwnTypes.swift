@@ -55,10 +55,18 @@ public struct RemoteSessionItem: Equatable, Sendable, Identifiable {
     public var role: String
     public var text: String
     public var at: Date?
+    /// A reply's options to look at: their folder on that Mindmill (`preview.get`) and titles.
+    public var previews: Previews?
+
+    public struct Previews: Equatable, Sendable {
+        public var id: String
+        public var titles: [String]
+    }
 
     public static func decode(_ v: JSONValue, index: Int) -> RemoteSessionItem {
         RemoteSessionItem(id: index, role: v["role"]?.string ?? "status", text: v["text"]?.string ?? "",
-                          at: v["at"]?.string.flatMap { ISO8601DateFormatter().date(from: $0) })
+                          at: v["at"]?.string.flatMap { ISO8601DateFormatter().date(from: $0) },
+                          previews: v["previews"]?["id"]?.string.map { Previews(id: $0, titles: v["previews"]?["titles"]?.strings ?? []) })
     }
 }
 

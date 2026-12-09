@@ -402,3 +402,154 @@ public enum FolderListing {
         return ["path": .string(Registry.tildePath(full, home: root)), "parent": parent, "folders": .array(folders)]
     }
 }
+
+/// Cloning a git repository into a folder under the home folder, to add it as a project.
+public enum GitClone {
+    static func bad(_ m: String) -> NSError { NSError(domain: "KB", code: 2, userInfo: [NSLocalizedDescriptionKey: m]) }
+
+    /// Looks like something `git clone` takes: an http(s), ssh, git or file URL, or `user@host:path`.
+    public static func isRemote(_ url: String) -> Bool {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty, !u.contains(where: \.isWhitespace), !u.hasPrefix("-") else { return false }
+        if ["https://", "http://", "ssh://", "git://", "file://"].contains(where: { u.lowercased().hasPrefix($0) }) {
+            return URL(string: u)?.host?.isEmpty == false || u.lowercased().hasPrefix("file://")
+        }
+        guard let at = u.firstIndex(of: "@"), let colon = u[at...].firstIndex(of: ":") else { return false }
+        return u.distance(from: at, to: colon) > 1 && colon < u.index(before: u.endIndex)
+    }
+
+    /// The folder a clone of `url` goes into, as git names it: the last part of the path without `.git`.
+    public static func folderName(_ url: String) -> String? {
+        var u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        while u.hasSuffix("/") { u.removeLast() }
+        if let q = u.firstIndex(where: { $0 == "?" || $0 == "#" }) { u = String(u[..<q]) }
+        let last = u.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
+        let name = last.hasSuffix(".git") ? String(last.dropLast(4)) : last
+        let clean = name.removingPercentEncoding ?? name
+        return clean.isEmpty || clean.hasPrefix(".") ? nil : clean
+    }
+
+    /// The full path of the folder to clone into, checked: `parent` is a folder under the home folder, and `name`
+    /// (or the one git would pick) is a free, valid folder name in it.
+    public static func destination(url: String, parent: String, name: String?, home: String = NSHomeDirectory()) throws -> (full: String, name: String, home: String) {
+        guard isRemote(url) else { throw bad("That isn't a git URL. Paste the address you would give git clone, such as https://github.com/owner/repo.git.") }
+        let picked = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let folder = (picked?.isEmpty == false ? picked : nil) ?? folderName(url) else { throw bad("Give the folder a name.") }
+        guard !folder.contains("/"), !folder.contains(":") else { throw bad("A folder name can't have / or : in it.") }
+        guard !folder.hasPrefix(".") else { throw bad("A folder name can't start with a dot.") }
+        let (dir, root) = try FolderListing.underHome(parent, home: home)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { throw bad("That folder isn't there any more.") }
+        let full = dir + "/" + folder
+        guard !FileManager.default.fileExists(atPath: full) else { throw bad("There's a \(folder) in that folder already. Pick another name.") }
+        return (full, folder, root)
+    }
+
+    /// Git stopped because the server wants a sign-in it didn't have.
+    public static func needsSignIn(_ output: String) -> Bool {
+        let o = output.lowercased()
+        return ["could not read username", "could not read password", "authentication failed", "terminal prompts disabled",
+                "permission denied (publickey)", "invalid username or password", "http basic: access denied", "401", "403"]
+            .contains { o.contains($0) }
+    }
+
+    /// Why a clone failed, in a line, from what git printed.
+    public static func failure(_ output: String) -> String {
+        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let said = lines.first { $0.hasPrefix("fatal:") || $0.hasPrefix("remote:") || $0.hasPrefix("ERROR:") } ?? lines.last ?? ""
+        let text = said.replacingOccurrences(of: "fatal: ", with: "")
+        if text.localizedCaseInsensitiveContains("could not read Username") || text.localizedCaseInsensitiveContains("Authentication failed")
+            || text.localizedCaseInsensitiveContains("terminal prompts disabled") {
+            return "Git needs you to sign in to that server. Clone it once in Terminal (or set up its credentials), then try again."
+        }
+        if text.localizedCaseInsensitiveContains("Permission denied (publickey)") {
+            return "The server didn't accept this Mac's SSH key. Add the key to your account there, or use the https URL."
+        }
+        if text.localizedCaseInsensitiveContains("not found") || text.localizedCaseInsensitiveContains("does not exist") {
+            return "There's no repository at that URL, or you don't have access to it."
+        }
+        return text.isEmpty ? "Git couldn't clone it." : "Git couldn't clone it: \(text)"
+    }
+}
+
+/// Where a repository is hosted, for signing in to clone it.
+public enum GitHost: Equatable, Sendable {
+    case github
+    case azureDevOps(organization: String?)
+    case gitlab
+    case other(String)
+
+    public static func of(_ url: String) -> GitHost? {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host: String
+        var path = ""
+        if let c = URLComponents(string: u), let h = c.host, !h.isEmpty {
+            host = h.lowercased()
+            path = c.path
+        } else if let at = u.firstIndex(of: "@"), let colon = u[at...].firstIndex(of: ":") {
+            host = String(u[u.index(after: at)..<colon]).lowercased()
+            path = String(u[u.index(after: colon)...])
+        } else {
+            return nil
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        if host == "github.com" { return .github }
+        if host == "gitlab.com" { return .gitlab }
+        if host == "dev.azure.com" || host == "ssh.dev.azure.com" {
+            let org = host == "ssh.dev.azure.com" ? (parts.first == "v3" ? parts.dropFirst().first : nil) : parts.first
+            return .azureDevOps(organization: org)
+        }
+        if host.hasSuffix(".visualstudio.com") { return .azureDevOps(organization: String(host.dropLast(".visualstudio.com".count))) }
+        return .other(host)
+    }
+
+    public var isAzure: Bool { if case .azureDevOps = self { return true } else { return false } }
+
+    /// The server's name, for messages.
+    public var name: String {
+        switch self {
+        case .github: return "GitHub"
+        case .azureDevOps: return "Azure DevOps"
+        case .gitlab: return "GitLab"
+        case .other(let host): return host
+        }
+    }
+
+    /// Where to make an access token to clone with, when known.
+    public var tokenPage: String? {
+        switch self {
+        case .github: return "https://github.com/settings/tokens/new?scopes=repo&description=Mindmill"
+        case .azureDevOps(let org): return org.map { "https://dev.azure.com/\($0)/_usersSettings/tokens" }
+        case .gitlab: return "https://gitlab.com/-/user_settings/personal_access_tokens?name=Mindmill&scopes=read_repository,write_repository"
+        case .other: return nil
+        }
+    }
+
+    /// What to make there, in a sentence.
+    public var tokenHint: String {
+        switch self {
+        case .github: return "A personal access token with the repo scope works as the password."
+        case .azureDevOps: return "A personal access token with Code (Read & write) works as the password; any user name will do."
+        case .gitlab: return "A personal access token with read_repository and write_repository works as the password."
+        case .other: return "Your password, or an access token the server gives you."
+        }
+    }
+}
+
+/// Git credential helpers for a clone: one per sign-in Mindmill can use, given to git with `-c credential.helper=…`.
+public enum GitCredentialHelper {
+    /// Answers from the GitHub CLI's sign-in (`gh auth git-credential`).
+    public static func githubCLI(_ gh: String) -> String { "!" + shellQuote(gh) + " auth git-credential" }
+
+    /// Answers with a fresh Azure DevOps token from the Azure CLI, so it keeps working as long as `az` is signed in.
+    public static func azureCLI(_ az: String) -> String {
+        "!f() { test \"$1\" = get || exit 0; echo username=mindmill; echo \"password=$(" + shellQuote(az)
+            + " account get-access-token --resource " + AzureSignIn.devOpsResource + " --query accessToken -o tsv)\"; }; f"
+    }
+
+    /// Answers with the user name and token in `MINDMILL_GIT_USER` and `MINDMILL_GIT_SECRET`, which never go on a
+    /// command line.
+    public static let fromEnvironment = "!f() { test \"$1\" = get || exit 0; echo \"username=${MINDMILL_GIT_USER}\"; echo \"password=${MINDMILL_GIT_SECRET}\"; }; f"
+
+    static func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+}

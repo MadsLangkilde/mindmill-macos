@@ -117,7 +117,6 @@ final class MacTestPlatform: TestPlatform {
         let method = (kind: job.kind, id: "")
         let log = ""
         _ = (method.id, log)
-        var images: [(title: String, file: URL)] = []
         func run(_ cmd: String, timeout: TimeInterval = 1800) async -> TestShell.Result { await job.run(cmd, timeout) }
         func step(_ what: String) { job.step(what) }
         func failed(_ d: inout TestDelivery, _ message: String, _ log: String) -> TestJobResult {
@@ -134,15 +133,12 @@ final class MacTestPlatform: TestPlatform {
             let build = await run("xcodebuild \(xcodeContainer(cwd)) -scheme \(TestShell.quote(scheme)) -destination 'id=\(device)' -configuration Debug -derivedDataPath \(TestShell.quote(derived)) -allowProvisioningUpdates -allowProvisioningDeviceRegistration build")
             guard build.code == 0, let app = TestRunner.newestFile(in: URL(fileURLWithPath: derived).appendingPathComponent("Build/Products"), suffix: ".app", after: .distantPast, directories: true)
             else { return failed(&d, "The iOS build failed. See the log in Test.", log) }
+            (d.versionName, d.versionCode) = await plistVersion(app.path + "/Info.plist", under: "", run: run)
             step("Installing on the iPhone…")
             let install = await run("xcrun devicectl device install app --device \(device) \(TestShell.quote(app.path))", timeout: 300)
             guard install.code == 0 else { return failed(&d, "Installing on the iPhone failed. Is it unlocked and on the same network?", log) }
             d.state = .installed
             d.message = "Installed on the iPhone."
-            if let sim = currentTestFacts.devices.first(where: { $0.kind == .iosSimulator && $0.booted }) {
-                step("Taking a screenshot in the simulator…")
-                if let shot = await simulatorScreenshot(t, scheme: scheme, simulator: sim.id, into: dir, run: run) { images.append(("App", shot)) }
-            }
 
         case .iosLink, .testflight:
             guard let scheme = await iosScheme(t, run: run) else { return failed(&d, "Couldn't find an Xcode scheme. Set it under More options.", log) }
@@ -150,6 +146,7 @@ final class MacTestPlatform: TestPlatform {
             let archive = dir.appendingPathComponent("App.xcarchive").path
             let a = await run("xcodebuild \(xcodeContainer(cwd)) -scheme \(TestShell.quote(scheme)) -configuration Release -destination 'generic/platform=iOS' -archivePath \(TestShell.quote(archive)) -allowProvisioningUpdates -allowProvisioningDeviceRegistration archive")
             guard a.code == 0 else { return failed(&d, "Archiving failed. See the log in Test.", log) }
+            (d.versionName, d.versionCode) = await plistVersion(archive + "/Info.plist", under: ":ApplicationProperties", run: run)
             let options = dir.appendingPathComponent("ExportOptions.plist")
             try? DeliveryFiles.exportOptions(testflight: method.kind == .testflight).write(to: options, atomically: true, encoding: .utf8)
             let export = dir.appendingPathComponent("export")
@@ -187,33 +184,17 @@ final class MacTestPlatform: TestPlatform {
         default:
             return TestJobResult(delivery: d, failure: "Mindmill on the Mac doesn't build \(job.kind.rawValue) itself.")
         }
-        return TestJobResult(delivery: d, images: images)
+        return TestJobResult(delivery: d)
     }
 
-    private func simulatorScreenshot(_ t: TestTarget, scheme: String, simulator: String, into dir: URL,
-                                     run: (String, TimeInterval) async -> TestShell.Result) async -> URL? {
-        let derived = dir.appendingPathComponent("sim").path
-        let b = await run("xcodebuild \(xcodeContainer(targetDirectory(t))) -scheme \(TestShell.quote(scheme)) -destination 'id=\(simulator)' -derivedDataPath \(TestShell.quote(derived)) build", 1800)
-        guard b.code == 0, let app = TestRunner.newestFile(in: URL(fileURLWithPath: derived).appendingPathComponent("Build/Products"), suffix: ".app", after: .distantPast, directories: true) else { return nil }
-        let bundle = await run("/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \(TestShell.quote(app.path + "/Info.plist"))", 10).output.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shot = dir.appendingPathComponent("ios.png")
-        let r = await run("xcrun simctl install \(simulator) \(TestShell.quote(app.path)) && xcrun simctl launch \(simulator) \(bundle) && sleep 4 && xcrun simctl io \(simulator) screenshot \(TestShell.quote(shot.path))", 180)
-        return r.code == 0 ? shot : nil
-    }
-
-    func snapshot(_ url: URL, into dir: URL, name: String) async -> URL? {
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 844))
-        let loader = SnapshotLoader()
-        view.navigationDelegate = loader
-        view.load(URLRequest(url: url, timeoutInterval: 20))
-        for _ in 0..<60 where !loader.done { try? await Task.sleep(for: .milliseconds(250)) }
-        guard loader.done else { return nil }
-        try? await Task.sleep(for: .seconds(1.5))
-        let config = WKSnapshotConfiguration()
-        guard let image = try? await view.takeSnapshot(configuration: config), let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
-        let file = dir.appendingPathComponent(name)
-        return (try? png.write(to: file)) != nil ? file : nil
+    /// CFBundleShortVersionString and CFBundleVersion from a plist, under `key` (":ApplicationProperties" in an archive's).
+    private func plistVersion(_ plist: String, under key: String, run: (String, TimeInterval) async -> TestShell.Result) async -> (String?, String?) {
+        func read(_ name: String) async -> String? {
+            let r = await run("/usr/libexec/PlistBuddy -c 'Print \(key):\(name)' \(TestShell.quote(plist))", 10)
+            let v = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return r.code == 0 && !v.isEmpty ? v : nil
+        }
+        return (await read("CFBundleShortVersionString"), await read("CFBundleVersion"))
     }
 
     private func iosScheme(_ t: TestTarget, run: (String, TimeInterval) async -> TestShell.Result) async -> String? {
@@ -245,7 +226,7 @@ final class MacTestPlatform: TestPlatform {
 }
 
 extension AppModel {
-    /// Builds, tests and delivers one target as its method says, then sends the phone a review card.
+    /// Builds, tests and delivers one target as its method says.
     @discardableResult
     func deliverTest(scope: String, targetID: String, session: String? = nil, factory: String? = nil, workItem: Int? = nil) async -> TestDelivery? {
         await engine.tests.deliver(scope: scope, targetID: targetID, session: session, factory: factory, workItem: workItem)
@@ -257,18 +238,8 @@ extension AppModel {
 
     func stopDevServer(_ id: String) { engine.tests.stopDevServer(id) }
 
-    func respondToReview(_ id: String, action: String, text: String?) async -> String {
-        await engine.tests.respond(id, action: action, text: text)
-    }
-
     func testStatusJSON(scope: String) -> JSONValue { engine.tests.statusJSON(scope: scope) }
 
     func testStatusResult(scope: String) -> ActionResult { engine.tests.statusResult(scope: scope) }
 }
 
-private final class SnapshotLoader: NSObject, WKNavigationDelegate {
-    var done = false
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done = true }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { done = true }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { done = true }
-}

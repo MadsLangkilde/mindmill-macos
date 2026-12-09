@@ -328,7 +328,7 @@ import Testing
         #expect(delivered?.message?.contains("need a Mac") == true)
         await #expect(throws: RemoteError.self) { _ = try await engine.call("test.send", ["delivery": "nope"], from: c) }
         let cards = try await engine.call("review.list", [:], from: c)
-        #expect(cards["cards"]?.array != nil)
+        #expect(cards["cards"]?.array?.isEmpty == true, "review cards are gone; older phones get none")
     }
 
     /// A git command for the test's own repository, off the main actor so other tests' timing isn't held up.
@@ -381,5 +381,134 @@ import Testing
         #expect(r.speech.contains("In main: #7."))
         #expect(engine.factoryStatus().first?["mainText"]?.string == "In main: #7.")
         #expect(engine.sessionJSON(s)["factory"]?["name"]?.string == "Line")
+    }
+
+    // MARK: Finishing up, sessions about a factory, the archive
+
+    @Test func aFactoryFinishingUpKeepsRunningOrStopsAtOnce() async throws {
+        let (engine, id) = try factoryEngine(items: [TrackerBacklog.Item(id: 7, title: "Do it", scope: "alpha", assignee: "Me", mine: true)])
+        tick(engine)
+        let i = try #require(engine.factories.list.firstIndex { $0.id == id })
+        engine.factories.list[i].run?.status = .windingDown
+        let kept = await engine.actions.run("factory.start", ["factory": "Line"], channel: .ui)
+        guard case .done(let r) = kept else { Issue.record("\(kept)"); return }
+        #expect(r.speech == "Line keeps running.")
+        #expect(engine.factories.factory(id)?.run?.status == .running)
+        #expect(engine.factories.factory(id)?.run?.tasks.count == 1)
+
+        engine.factories.list[i].run?.status = .windingDown
+        let stopped = await engine.actions.run("factory.stop", ["factory": "Line"], channel: .ui)
+        guard case .done = stopped else { Issue.record("\(stopped)"); return }
+        #expect(engine.factories.factory(id)?.run?.status == .stopped)
+        #expect(engine.factories.factory(id)?.run?.stopped != nil)
+    }
+
+    @Test func factoriesListOnlyForTheirProjectAndSessionsAboutOneSayWhichFactory() async throws {
+        let (engine, id) = try factoryEngine(items: [])
+        var rules = FactoryRules()
+        rules.scopes = ["beta"]
+        let other = engine.factories.save(id: nil, name: "Other", rules: rules)
+        #expect(engine.factories.relevant(to: "alpha").map(\.id) == [id])
+        #expect(Set(engine.factories.relevant(to: nil).map(\.id)) == [id, other])
+        let status = await engine.actions.run("factories.status", ["scope": "beta"], channel: .ui)
+        guard case .done(let r) = status else { Issue.record("\(status)"); return }
+        #expect(r.data["factories"]?.array?.compactMap { $0["id"]?.string } == [other])
+        #expect(r.data["factories"]?.array?.first?["scopes"]?.array?.compactMap(\.string) == ["beta"])
+
+        let c = RemoteClient(FakeConnection())
+        let made = try await engine.call("session.new", ["space": "build", "factory": .string(id), "message": "Why is it slow?"], from: c)
+        let s = try #require(engine.sessions.session(made["id"]?.string))
+        #expect(s.space == .build && s.project == "alpha" && s.about == "factory:\(id)")
+        #expect(engine.factories.sessions(about: id).map(\.id) == [s.id])
+        let list = try await engine.call("sessions.list", [:], from: c)
+        let item = list["sessions"]?.array?.first { $0["id"]?.string == s.id }
+        #expect(item?["aboutFactory"]?["name"]?.string == "Line")
+        await #expect(throws: RemoteError.self) {
+            _ = try await engine.call("session.new", ["space": "build", "factory": "nope"], from: c)
+        }
+    }
+
+    @Test func anEmptyNewSessionIsNeitherListedNorKeptAndTheFirstMessageSavesIt() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(project: "alpha", show: true, space: .plan)
+        #expect(s.keeping == .undecided && s.isEmptyDraft)
+        #expect(!hub.planSessions.contains { $0.id == s.id })
+        hub.setKeeping(s, .incognito)
+        #expect(s.isIncognito && s.keepingNote != nil)
+        hub.setKeeping(s, .saved)
+        #expect(s.keeping == .undecided && s.keepingNote == nil)
+        s.chat.items.append(.init(role: .user, text: "Hello"))
+        #expect(!s.isEmptyDraft && hub.planSessions.contains { $0.id == s.id })
+        hub.discardIfEmpty(s)
+        #expect(hub.session(s.id) != nil)
+
+        let empty = hub.newSession(project: "alpha", show: true, space: .plan)
+        hub.discardIfEmpty(empty)
+        #expect(hub.session(empty.id) == nil)
+
+        let attached = hub.newSession(project: "alpha", subject: .text("A follow-up", title: "Follow-up", project: "alpha"),
+                                      about: "alpha/followups/x", show: false, space: .plan, attached: true)
+        attached.chat.items.append(.init(role: .user, text: "What next?"))
+        #expect(attached.keeping == .undecided)
+        #expect(!hub.planSessions.contains { $0.id == attached.id })
+        #expect(hub.attachedSession(about: "alpha/followups/x")?.id == attached.id)
+        hub.addToPlanSessions(attached)
+        #expect(hub.planSessions.contains { $0.id == attached.id })
+    }
+
+    @Test func archivedSessionsComeBackWhenSomethingIsLeftAndTheArchiveIsCleanedUp() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let c = RemoteClient(FakeConnection())
+
+        let kept = hub.newSession(title: "Kept", project: "alpha", show: false, space: .plan)
+        kept.chat.items.append(.init(role: .user, text: "Plan the release"))
+        kept.chat.items.append(.init(role: .assistant, text: "Here is a plan."))
+        kept.claudeSessionID = "gone-\(UUID().uuidString)"
+        hub.setArchived(kept, true)
+        #expect(kept.archivedAt != nil)
+        let back = try await engine.call("session.restore", ["id": .string(kept.id)], from: c)
+        #expect(back["restored"]?.bool == true && kept.archived == false)
+        #expect(kept.claudeSessionID == nil)
+        #expect(kept.pendingSetup?.contains("**Me:** Plan the release") == true)
+
+        let empty = hub.newSession(title: "Empty", project: "alpha", show: false, space: .plan)
+        hub.setArchived(empty, true)
+        let gone = try await engine.call("session.restore", ["id": .string(empty.id)], from: c)
+        #expect(gone["gone"]?.bool == true && hub.session(empty.id) == nil)
+
+        let old = hub.newSession(title: "Old", project: "alpha", show: false, space: .plan)
+        old.chat.items.append(.init(role: .user, text: "Hi"))
+        hub.setArchived(old, true)
+        old.archivedAt = Date().addingTimeInterval(-40 * 86_400)
+        hub.setArchived(kept, true)
+        hub.cleanUpArchive()
+        #expect(hub.session(old.id) == nil && hub.session(kept.id) != nil)
+        defaults.set(0, forKey: ArchiveCleanup.key)
+        kept.archivedAt = Date().addingTimeInterval(-400 * 86_400)
+        hub.cleanUpArchive()
+        #expect(hub.session(kept.id) != nil)
+    }
+
+    @Test func aQuestionSentToTheOverviewShowsInTheSessionAndIsAnsweredInEither() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let overseer = hub.ensureOverseer()
+        let s = hub.newSession(title: "Spike", project: "alpha", show: false, space: .build)
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Which SDK? Options: (1) Mapbox (2) Google", from: s.id))
+        #expect(s.overviewAsk?.options == ["Mapbox", "Google"])
+        #expect(s.crewState == .waiting)
+        let c = RemoteClient(FakeConnection())
+        let list = try await engine.call("sessions.list", [:], from: c)
+        #expect(list["sessions"]?.array?.first { $0["id"]?.string == s.id }?["asks"]?["question"]?.string == "Which SDK?")
+        hub.answerOverviewAsk(s, "Mapbox")
+        #expect(s.overviewAsk == nil)
+
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Go on?", from: s.id))
+        hub.execute(.send(to: s.id, text: "Yes, go on.", from: overseer.id))
+        #expect(s.overviewAsk == nil)
+        hub.execute(.send(to: overseer.id, text: "Part 1 done.", from: s.id))
+        #expect(s.overviewAsk == nil)
     }
 }

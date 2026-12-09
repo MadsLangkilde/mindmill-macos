@@ -16,6 +16,8 @@ public enum MarkdownBlock: Equatable, Sendable {
     case strategies(options: [String])
     /// A ```capture block: links Claude can't open, for the user to open in the app and share.
     case capture(urls: [String])
+    /// A ```previews block: an image or page for each option the user is asked to choose between.
+    case previews([ChoicePreview])
 }
 
 public enum MarkdownBlocks {
@@ -45,7 +47,10 @@ public enum MarkdownBlocks {
                 }
                 i += 1
                 let words = info.lowercased().split(separator: " ")
-                if words.first == "capture" {
+                if words.first == "previews" || words.first == "preview" {
+                    let list = ChoicePreview.parse(lines: body)
+                    if !list.isEmpty { blocks.append(.previews(list)) }
+                } else if words.first == "capture" {
                     let urls = body.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("http") }
                     if !urls.isEmpty { blocks.append(.capture(urls: urls)) }
                 } else if words.first == "strategy" || words.first == "strategies" {
@@ -128,6 +133,7 @@ public enum MarkdownBlocks {
             if case .choices(let multi, let options) = block { return (multi, options) }
             if case .strategies(let options) = block { return (false, options) }
             if case .paragraph = block { continue }
+            if case .previews = block { continue }
             return nil
         }
         return nil

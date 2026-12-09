@@ -293,7 +293,19 @@ def load_registry(root: Path) -> list[dict]:
                                 "wide": bool(sc.get("wide"))})
         else:
             out.append({**p, "project": p["id"], "project_title": p.get("title") or p["id"], "wide": True})
+    WIDE_SCOPE_OF.update({sc["project"]: sc["id"] for sc in out if sc["wide"]})
     return out
+
+
+# Each project's project-wide scope, from the last registry read: where work that names no scope belongs.
+WIDE_SCOPE_OF: dict[str, str] = {}
+
+
+def fallback_scope(owners: list[tuple[dict, dict]]) -> str:
+    """The project-wide scope of the trackers' project: where a work item or pull request goes when nothing says
+    which scope it is, never just the first scope with a folder."""
+    first = owners[0][0]
+    return next((sc["id"] for sc, _ in owners if sc.get("wide")), None) or WIDE_SCOPE_OF.get(first.get("project", ""), first["id"])
 
 
 def load_projects(root: Path) -> list[dict]:
@@ -3207,11 +3219,7 @@ def my_work(root: Path) -> dict:
         my_id = me.get("id", "")
         out["me"] = me.get("providerDisplayName", out["me"])
 
-        def owner_of(title: str) -> dict:
-            best = max(owners, key=lambda o: len(o[1].get("title_prefix") or "") if title.startswith(o[1].get("title_prefix") or "\0") else -1)
-            if best[1].get("title_prefix") and title.startswith(best[1]["title_prefix"]):
-                return best[0]
-            return next((o[0] for o in owners if o[0].get("paths")), owners[0][0])
+        wide = fallback_scope(owners)
 
         wiql = ("SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.AssignedTo] = @Me "
                 "AND [System.WorkItemType] IN ('Product Backlog Item', 'Bug') "
@@ -3220,19 +3228,20 @@ def my_work(root: Path) -> dict:
         items: dict[int, dict] = {}
         for chunk in range(0, len(ids), 100):
             batch = ids[chunk:chunk + 100]
-            fields = "System.Title,System.State,System.WorkItemType,System.IterationPath,System.ChangedDate"
+            fields = "System.Title,System.State,System.WorkItemType,System.IterationPath,System.ChangedDate,System.Tags"
             for w in ado_request("GET", f"{api}/wit/workitems?ids={','.join(map(str, batch))}&fields={fields}&api-version=7.1", pat).get("value", []):
                 f = w["fields"]
-                owner = owner_of(f["System.Title"])
-                prefix = (load_settings(root, owner["id"]).get("tracker") or {}).get("title_prefix") or ""
                 title = f["System.Title"]
+                tags = [x.strip() for x in (f.get("System.Tags") or "").split(";") if x.strip()]
+                owner = {"id": scopes_of_item(title, tags, owners, wide)[0]}
+                prefix = next((t.get("title_prefix") or "" for sc, t in owners if sc["id"] == owner["id"]), "")
                 items[w["id"]] = {
                     "id": w["id"], "type": "bug" if f["System.WorkItemType"] == "Bug" else "pbi",
                     "title": title[len(prefix):] if prefix and title.startswith(prefix) else title,
                     "state": f["System.State"], "sprint": f.get("System.IterationPath", ""),
                     "changed": f.get("System.ChangedDate", ""), "project": owner["id"],
                     "url": f"https://dev.azure.com/{org}/{urllib.parse.quote(proj)}/_workitems/edit/{w['id']}",
-                    "stage": STAGE_BY_STATE.get(f["System.State"].lower(), "in_progress"), "prs": [],
+                    "stage": STAGE_BY_STATE.get(f["System.State"].lower(), "in_progress"), "prs": [], "tags": tags,
                 }
         prs = ado_request("GET", f"{api}/git/pullrequests?searchCriteria.status=active&$top=300&api-version=7.1", pat).get("value", [])
         review_repos = {o[0]["id"]: [r.split("_git/")[-1] for r in o[0].get("remotes", [])] for o in owners}
@@ -3254,7 +3263,7 @@ def my_work(root: Path) -> dict:
                         if items[wid]["stage"] != "resolved":
                             items[wid]["stage"] = "in_pr"
             elif not pr.get("isDraft") and ((reviewer and reviewer.get("vote", 0) == 0) or (not reviewer and repo in my_repos)):
-                proj_id = next((pid for pid, repos in review_repos.items() if repo in repos), owners[0][0]["id"])
+                proj_id = next((pid for pid, repos in review_repos.items() if repo in repos), wide)
                 out["reviews"].append({**brief, "project": proj_id, "required": bool(reviewer and reviewer.get("isRequired")),
                                        "assigned": bool(reviewer)})
         out["items"] += list(items.values())
@@ -3563,7 +3572,7 @@ def pr_scope(owners: list[tuple[dict, dict]], repo: str) -> str:
     for sc, _ in owners:
         if any(r.split("_git/")[-1] == repo for r in sc.get("remotes", [])):
             return sc["id"]
-    return next((sc["id"] for sc, _ in owners if sc.get("paths")), owners[0][0]["id"])
+    return fallback_scope(owners)
 
 
 def pr_build_checks(org: str, proj: str, api: str, pat: str, pr: dict, log_lines: int = 0) -> list[dict]:

@@ -17,6 +17,8 @@ struct MarkdownDocument: View {
     var choices: ChoiceHandler?
     /// The options the user already picked from its choices, shown marked instead of as buttons.
     var answered: Set<String>?
+    /// Opens the reply's previews (a ```previews block); without it the block shows nothing.
+    var previews: (() -> Void)?
     @Environment(\.findHighlight) private var highlight
 
     var body: some View {
@@ -68,6 +70,8 @@ struct MarkdownDocument: View {
             StrategyPicker(options: options, handler: choices)
         case .capture(let urls):
             CaptureLinksView(urls: urls)
+        case .previews(let list):
+            if let previews { ChoicePreviewsCard(titles: list.map(\.title), open: previews) }
         }
     }
 

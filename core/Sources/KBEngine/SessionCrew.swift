@@ -15,6 +15,8 @@ public struct NewLeadRequest: Identifiable {
     public var helperCount = 3
     /// Set when adding a session under a lead instead of starting a new lead.
     public var parent: String?
+    /// Never saved, nothing from it kept, and gone when Mindmill closes.
+    public var incognito = false
 
     public init(title: String = "", project: String? = nil, about: String? = nil, brief: String = "", strategy: String? = nil,
                 helpers: Helpers = .alone, helperCount: Int = 3, parent: String? = nil) {
@@ -68,6 +70,10 @@ extension SessionHub {
         watchReviews()
         noteDoneSessions()
         refreshLandings()
+        if buildStatusKnown, Date().timeIntervalSince(archiveCleaned) > 3_600 {
+            archiveCleaned = Date()
+            cleanUpArchive()
+        }
         let state = crewSnapshot()
         if CrewFiles.needsWrite(state, last: crewLastState, dirty: crewDirty, written: crewWritten) {
             writeCrewState(state)
@@ -115,7 +121,16 @@ extension SessionHub {
         switch order {
         case .send(let to, let text, let from):
             guard let target = session(to) else { return }
-            if target.role == .overseer { reportedToOverseer[from] = Date() }
+            if target.role == .overseer {
+                reportedToOverseer[from] = Date()
+                if let sender = session(from), sender.role != .overseer, let ask = OverviewAsk.parse(text) {
+                    sender.overviewAsk = ask
+                    remoteChanged(sender)
+                }
+            } else if session(from)?.role == .overseer, target.overviewAsk != nil {
+                // The user answered it in the overview session, which passes the answer on.
+                target.overviewAsk = nil
+            }
             deliver(text, to: target, from: senderLabel(from))
         case .stop(let to, let from):
             guard let target = session(to) else { return }
@@ -202,6 +217,18 @@ extension SessionHub {
         deliver(text, to: s, from: "the Mindmill app")
     }
 
+    /// The user answers in the session what it asked through the overview session: the answer goes to the session,
+    /// and the overview session hears it is settled.
+    public func answerOverviewAsk(_ s: WorkSession, _ answer: String) {
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let ask = s.overviewAsk, !a.isEmpty else { return }
+        s.overviewAsk = nil
+        message(s, "(Answering your question to the overview session, “\(ask.question)”:) \(a)")
+        if let o = overseer { deliver(ask.answeredNote(sessionTitle: s.title, answer: a), to: o, from: "the Mindmill app") }
+        crewChanged()
+        remoteChanged(s)
+    }
+
     /// The user's message to a session from the overview: sent now, or after the running turn.
     public func message(_ s: WorkSession, _ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -262,7 +289,7 @@ extension SessionHub {
         let index = engine.index
         let s = newSession(title: title.isEmpty ? "New session" : title, project: r.project,
                            subject: r.about.flatMap(EntryID.init).map { .entry($0, title: index.entry($0)?.title ?? $0.stem) },
-                           role: leads ? .lead : .solo, about: r.about, space: .build)
+                           role: leads ? .lead : .solo, about: r.about, space: .build, incognito: r.incognito)
         if let strategy {
             s.strategy = strategy.slug
             s.strategyOffered = true
@@ -446,7 +473,11 @@ extension SessionHub {
             return
         }
         s.archived = on
-        for m in members(of: s) { m.archived = on }
+        s.archivedAt = on ? Date() : nil
+        for m in members(of: s) {
+            m.archived = on
+            m.archivedAt = s.archivedAt
+        }
         save()
     }
 

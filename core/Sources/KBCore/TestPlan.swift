@@ -186,6 +186,9 @@ public struct ScopeTestPlan: Codable, Equatable, Sendable {
     /// The apps' modules, built and tested on their own (`partOf` names the app).
     public var modules: [TestTarget] = []
     public var deliverWhen: DeliverWhen = .everyCheckpoint
+    /// A build that no session asked for builds the latest commit of the remote's main branch (fetched first), not
+    /// the project's folder as it is. Ignored for a folder that isn't a git repository with a remote.
+    public var latestMain = true
     /// "Don't ask for this project": no more prompts from sessions and factories.
     public var dontAsk = false
     public var suggestions: [TestSuggestion] = []
@@ -195,13 +198,14 @@ public struct ScopeTestPlan: Codable, Equatable, Sendable {
 
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case targets, modules, deliverWhen, dontAsk, suggestions, compatibility, detectorVersion }
+    enum CodingKeys: String, CodingKey { case targets, modules, deliverWhen, latestMain, dontAsk, suggestions, compatibility, detectorVersion }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         targets = try c.decodeIfPresent([TestTarget].self, forKey: .targets) ?? []
         modules = try c.decodeIfPresent([TestTarget].self, forKey: .modules) ?? []
         deliverWhen = try c.decodeIfPresent(DeliverWhen.self, forKey: .deliverWhen) ?? .everyCheckpoint
+        latestMain = try c.decodeIfPresent(Bool.self, forKey: .latestMain) ?? true
         dontAsk = try c.decodeIfPresent(Bool.self, forKey: .dontAsk) ?? false
         suggestions = try c.decodeIfPresent([TestSuggestion].self, forKey: .suggestions) ?? []
         compatibility = try c.decodeIfPresent(CompatibilityResult.self, forKey: .compatibility)

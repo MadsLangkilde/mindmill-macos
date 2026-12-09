@@ -150,10 +150,10 @@ voice API key on Windows". **Today meetings don't run in the engine on Windows**
 
 ### Deliveries for a Windows client
 
-A desktop client gets every `test.delivery` and `review.card` broadcast, whatever their `platform`: it shows them
-(the review card's actions, a preview with `preview.get`, a `url` in the browser) but never installs an `apk` or
+A desktop client gets every `test.delivery` broadcast, whatever its `platform`: it shows them
+(a preview with `preview.get`, a `url` in the browser) but never installs an `apk` or
 `testflight` build; offer "Send to phone" instead: `test.send` `{delivery}` sends the delivery again to the phones of its
-platform, with a push (remote-api.md, Testing and deliveries); for a review card, `review.respond` with `action: install`. iOS builds, simulators and TestFlight need a Mac: on Windows the
+platform, with a push (remote-api.md, Testing and deliveries). iOS builds, simulators and TestFlight need a Mac: on Windows the
 Test menu shows them as unavailable with the compatibility check's reason. Test delivery runs in the engine: on Windows it
 builds and delivers Android (APK through Git Bash and `./gradlew`), web (a dev server and its URL), backend,
 embedded and desktop targets (previews); iPhone targets show `unavailable` in `test.status` (the reason, with the
@@ -214,8 +214,8 @@ and API, with Claude Code installed), the desktop methods above, and Build:
 - **Tracker and pull requests**: `tracker.items`, `backlog.list`, `workitem.get/update/search/tasks/implement`,
   `prs.list`, `pr.*`, `overview`.
 - **Scans**: `scans.list`, `scan.start/stop/apply`.
-- **Testing**: `test.status/download/installed/send/log/sources/fix`, `review.list/respond`, `preview.get`, `test.detect/check/
-  deliver/fix/server.stop`, `test.delivery` and `review.card` events (with `platform`).
+- **Testing**: `test.status/download/installed/send/log/sources/fix`, `preview.get`, `test.detect/check/
+  deliver/fix/server.stop`, `test.delivery` events (with `platform`).
 
 And the actions that need only the knowledge base, the `kb` CLI, Claude Code and the current scope: knowledge and
 entries (`entry.delete/move/tags/scopes/share`; `entry.ask` starts a Plan session about the entry), facts (list,

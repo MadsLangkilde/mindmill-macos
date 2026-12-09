@@ -307,9 +307,14 @@ extension MindmillEngine {
             c.newSession = nil
             if plan.assistant { await sessions.prepareActionEndpoint() }
             let first = message.components(separatedBy: "\n")[0]
-            let started = sessions.newSession(title: first.count > 60 ? String(first.prefix(57)) + "…" : first, project: plan.project,
+            let started: WorkSession
+            if let fid = plan.factory, factories.factory(fid) != nil {
+                started = factories.newSession(about: fid, incognito: plan.incognito)
+            } else {
+                started = sessions.newSession(title: first.count > 60 ? String(first.prefix(57)) + "…" : first, project: plan.project,
                                               about: plan.assistant ? SessionRecord.assistantAbout : nil, show: false, space: plan.space,
                                               ask: plan.ask, incognito: plan.incognito)
+            }
             c.sessionID = started.id
             started.chat.items += c.spokenBeforeSession
             c.spokenBeforeSession = []
@@ -368,7 +373,8 @@ extension MindmillEngine {
                 guard case .object = n else { return nil }
                 return NewSessionPlan(space: n["space"]?.string == "build" ? .build : .plan, project: p["scope"]?.string ?? scope,
                                       assistant: n["assistant"]?.bool == true, ask: n["ask"]?.bool == true,
-                                      incognito: n["incognito"]?.bool == true)
+                                      incognito: n["incognito"]?.bool == true,
+                                      factory: n["factory"]?.string.flatMap { $0.isEmpty ? nil : $0 })
             }
             if id != nil || new != nil {
                 sessions.loadIfNeeded()

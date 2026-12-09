@@ -28,6 +28,19 @@ extension AppModel {
         return String(raw.dropFirst(Self.factoryTag.count))
     }
 
+    /// A new session about the factory, beside it, kept under the factory in Build's list once something is written.
+    func askAboutFactory(_ id: String) {
+        let s = engine.factories.newSession(about: id)
+        let tag = Self.factoryTag + id
+        if let pane = buildLayout.pane(showing: tag) {
+            buildLayout.drop(s.id, on: pane.id, .trailing)
+        } else {
+            buildLayout.picked(tag) { _ in }
+            buildLayout.drop(s.id, on: buildLayout.active, .trailing)
+        }
+        buildSelection = s.id
+    }
+
     func showFactory(_ id: String?) {
         mode = .build
         buildSelection = Self.factoryTag + (id ?? factories.first?.id ?? "")

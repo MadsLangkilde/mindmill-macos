@@ -6,11 +6,12 @@ import SwiftUI
 /// Talk to Mindmill: the same abilities as the phone's voice screen.
 struct VoiceWindow: View {
     @Environment(AppModel.self) private var model
+    @State private var shown: MacVoiceMode.Phase = .off
 
     var body: some View {
         let voice = model.voiceMode
         VStack(spacing: 0) {
-            VoiceHeader(voice: voice)
+            VoiceHeader(voice: voice, phase: shown)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
@@ -25,8 +26,11 @@ struct VoiceWindow: View {
                         if !voice.heard.isEmpty {
                             Text(voice.heard).foregroundStyle(.secondary).italic().frame(maxWidth: .infinity, alignment: .trailing)
                                 .id("heard")
+                                .transition(.opacity)
                         }
                     }
+                    .animation(.easeInOut(duration: 0.25), value: voice.heard.isEmpty)
+                    .animation(.easeInOut(duration: 0.25), value: voice.conversation?.lines.count)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(14)
                 }
@@ -36,10 +40,13 @@ struct VoiceWindow: View {
             }
             if let notice = voice.notice {
                 NoticeBar(text: notice, seconds: 12) {}
+                    .transition(.opacity)
             }
             Divider()
-            VoiceControls(voice: voice)
+            VoiceControls(voice: voice, phase: shown)
         }
+        .animation(.easeInOut(duration: 0.3), value: voice.notice)
+        .settledVoicePhase(voice.phase, shown: $shown)
         .frame(minWidth: 340, minHeight: 420)
         .onDisappear { voice.stop() }
     }
@@ -47,26 +54,33 @@ struct VoiceWindow: View {
 
 private struct VoiceHeader: View {
     let voice: MacVoiceMode
+    /// The phase as shown: `voice.phase` once it has settled.
+    let phase: MacVoiceMode.Phase
 
     var body: some View {
+        let breathes = phase == .listening || phase == .thinking
         HStack(spacing: 12) {
-            Pulsing(active: voice.phase == .listening || voice.phase == .thinking, duration: 0.9) { on in
+            // Always animating, only breathing visibly while listening or thinking, so a change of phase never snaps.
+            Pulsing(duration: 0.9) { on in
                 Circle()
-                    .fill(color.opacity(on ? 0.9 : 0.55))
+                    .fill(color.opacity(breathes ? (on ? 0.9 : 0.55) : 0.75))
                     .frame(width: 18 + CGFloat(voice.level) * 14, height: 18 + CGFloat(voice.level) * 14)
                     .frame(width: 34, height: 34)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.headline).contentTransition(.opacity)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2, reservesSpace: true)
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: 0)
         }
+        .animation(.easeInOut(duration: 0.3), value: phase)
         .padding(12)
     }
 
     private var color: Color {
-        switch voice.phase {
+        switch phase {
         case .listening: return .green
         case .thinking: return .orange
         case .speaking: return .blue
@@ -76,7 +90,7 @@ private struct VoiceHeader: View {
     }
 
     private var title: String {
-        switch voice.phase {
+        switch phase {
         case .off: return "Voice is off"
         case .starting: return "Starting…"
         case .listening: return voice.muted ? "Muted" : "Listening"
@@ -87,10 +101,10 @@ private struct VoiceHeader: View {
     }
 
     private var detail: String {
-        if case .failed(let why) = voice.phase { return why }
+        if case .failed(let why) = phase { return why }
         guard let c = voice.conversation else { return "Built-in speech on this Mac, \(Brain.name) as the brain." }
         let engine = c.engine == .api ? (RealtimeProvider.with(id: VoicePreferences.load().provider)?.name ?? "Voice API") : "Built-in voice"
-        return voice.phase == .speaking ? "\(engine). Just talk to interrupt." : engine
+        return phase == .speaking ? "\(engine). Just talk to interrupt." : engine
     }
 }
 
@@ -120,6 +134,7 @@ private struct VoiceControls: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @Bindable var voice: MacVoiceMode
+    let phase: MacVoiceMode.Phase
 
     var body: some View {
         ChipRow(spacing: 8) {
@@ -127,9 +142,12 @@ private struct VoiceControls: View {
                 Button { voice.stop() } label: { Label("Stop", systemImage: "stop.fill") }
                     .keyboardShortcut(.escape, modifiers: [])
                 Toggle(isOn: $voice.muted) { Label("Mute", systemImage: "mic.slash") }.toggleStyle(.button)
-                if voice.phase == .speaking || voice.phase == .thinking {
-                    Button { voice.interrupt() } label: { Label("Interrupt", systemImage: "hand.raised") }
-                }
+                // Kept in place while voice is on, so the row never reflows as the phase changes.
+                let canInterrupt = phase == .speaking || phase == .thinking
+                Button { voice.interrupt() } label: { Label("Interrupt", systemImage: "hand.raised") }
+                    .opacity(canInterrupt ? 1 : 0.35)
+                    .disabled(!canInterrupt)
+                    .animation(.easeInOut(duration: 0.25), value: canInterrupt)
             } else {
                 Button { Task { await voice.start(model) } } label: { Label("Start Talking", systemImage: "waveform") }
                     .buttonStyle(.borderedProminent)
@@ -380,5 +398,29 @@ private struct ProviderKeyRow: View {
             result = await RealtimeKeyTest.test(provider: provider.id, key: key)
             testing = false
         }
+    }
+}
+
+/// The voice phase to show: a change shows once it has lasted a moment, so quick bounces (thinking, listening,
+/// speaking within a few hundred milliseconds) don't flicker. Speaking, a failure and the first phase after off show
+/// at once; every change fades.
+struct SettledVoicePhase: ViewModifier {
+    let phase: MacVoiceMode.Phase
+    @Binding var shown: MacVoiceMode.Phase
+
+    func body(content: Content) -> some View {
+        content.task(id: phase) {
+            var now = phase == .speaking || shown == .off
+            if case .failed = phase { now = true }
+            if !now { try? await Task.sleep(for: .milliseconds(280)) }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { shown = phase }
+        }
+    }
+}
+
+extension View {
+    func settledVoicePhase(_ phase: MacVoiceMode.Phase, shown: Binding<MacVoiceMode.Phase>) -> some View {
+        modifier(SettledVoicePhase(phase: phase, shown: shown))
     }
 }

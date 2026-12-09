@@ -79,6 +79,8 @@ extension AppModel {
             guard let self else { return }
             removeAttachmentFolder(for: s)
             SessionUI.forget(s.id)
+            buildLayout.forget(s.id)
+            planLayout.forget(s.id)
             if selectedSessionID == s.id { selectedSessionID = sessions.first(where: { $0.role != .overseer })?.id }
             if buildSelection == s.id { buildSelection = nil }
         }
@@ -156,10 +158,10 @@ extension AppModel {
     func newSession(title: String? = nil, project: String? = nil, subject: AskSubject? = nil,
                     message: String? = nil, display: String? = nil, role: SessionRole = .solo, parentID: String? = nil,
                     model: String? = nil, strategy: Strategy? = nil, about: String? = nil, show: Bool = true,
-                    space: SessionSpace? = nil) -> WorkSession {
+                    space: SessionSpace? = nil, incognito: Bool = false, attached: Bool = false) -> WorkSession {
         engine.sessions.newSession(title: title, project: project, subject: subject, message: message, display: display,
                                    role: role, parentID: parentID, model: model, strategy: strategy, about: about, show: show,
-                                   space: space)
+                                   space: space, incognito: incognito, attached: attached)
     }
 
     func workWithClaude(_ subject: AskSubject) {

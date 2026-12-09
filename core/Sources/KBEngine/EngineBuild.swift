@@ -146,8 +146,14 @@ extension MindmillEngine {
         if let origin = PlanSessions.origin(about: s.about) { o["origin"] = .string(origin) }
         if s.role == .member, let lead = s.parentID { o["lead"] = .string(lead) }
         if let k = s.keeping { o["keeping"] = .string(k.rawValue) }
+        if let a = s.overviewAsk {
+            o["asks"] = ["question": .string(a.question), "options": .array(a.options.map(JSONValue.string))]
+        }
         if s.space == .build, let (f, t) = factories.task(forSession: s.id) {
             o["factory"] = ["id": .string(f.id), "name": .string(f.name), "workItem": .number(Double(t.workItem))]
+        }
+        if let id = FactoryLoop.factoryID(about: s.about), let f = factories.factory(id) {
+            o["aboutFactory"] = ["id": .string(f.id), "name": .string(f.name)]
         }
         if !archived, let why = waitsFor(s) { o["waitsFor"] = .string(why) }
         if s.space == .build, let l = sessions.landing(s) { o["landing"] = LandingTracker.json(l) }
@@ -254,7 +260,7 @@ extension MindmillEngine {
             sessions.loadIfNeeded()
             guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.notFound("No such session") }
             let since = max(0, p["since"]?.int ?? 0)
-            let items = s.chat.items.dropFirst(since).map(Self.itemJSON)
+            let items = s.chat.items.dropFirst(since).map { itemJSON(s, $0) }
             return ["session": sessionJSON(s), "items": .array(items), "count": .number(Double(s.chat.items.count)),
                     "denials": .array(s.chat.denials.map(JSONValue.string)),
                     "suggestions": .array(s.isIncognito ? [] : suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON))]
@@ -272,11 +278,22 @@ extension MindmillEngine {
             return ["keeping": .string(k.rawValue)]
         }
 
+        m.register("session.abandon") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.notFound("No such session") }
+            sessions.abandon(s)
+            return ["abandoned": true]
+        }
+
         m.register("session.send") { [unowned self] _, p in
             sessions.loadIfNeeded()
             guard let s = sessions.session(p["id"]?.string), let text = p["text"]?.string, !text.isEmpty else { throw RemoteError.badParams("id and text") }
             if let limit = usage.limit { throw RemoteError(code: "limited", message: limit.text(brain: Brain.name)) }
-            sessions.send(text, in: s, spoken: p["spoken"]?.bool == true, from: p["from"]?.string)
+            if s.overviewAsk != nil {
+                sessions.answerOverviewAsk(s, text)
+            } else {
+                sessions.send(text, in: s, spoken: p["spoken"]?.bool == true, from: p["from"]?.string)
+            }
             return ["sent": true, "queued": .bool(!s.queued.isEmpty)]
         }
 
@@ -285,11 +302,31 @@ extension MindmillEngine {
             let assistant = p["assistant"]?.bool == true && space == .plan
             if assistant { await sessions.prepareActionEndpoint() }
             let message = p["message"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            if let fid = p["factory"]?.string, !fid.isEmpty, !assistant {
+                factories.loadIfNeeded()
+                guard factories.factory(fid) != nil else { throw RemoteError.notFound("No such factory") }
+                let s = factories.newSession(about: fid, scope: p["scope"]?.string, message: message,
+                                             spoken: p["spoken"]?.bool == true && message != nil, incognito: p["incognito"]?.bool == true)
+                return ["id": .string(s.id)]
+            }
             let s = sessions.newSession(title: p["title"]?.string, project: p["scope"]?.string ?? scope, message: message,
                                         about: assistant ? SessionRecord.assistantAbout : nil, show: false, space: space,
                                         ask: p["ask"]?.bool == true, incognito: p["incognito"]?.bool == true,
                                         spoken: p["spoken"]?.bool == true)
             return ["id": .string(s.id)]
+        }
+
+        m.register("session.restore") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let id = p["id"]?.string else { throw RemoteError.badParams("id") }
+            guard let s = sessions.session(id) else {
+                if sessions.archiveLinked(id, false) { return ["restored": true] }
+                return ["gone": true, "message": "That session is gone; it was deleted on the Mac."]
+            }
+            guard sessions.restore(s) else {
+                return ["gone": true, "message": .string("“\(s.title)” couldn't be brought back: nothing of the conversation was left, so it was deleted.")]
+            }
+            return ["restored": true, "session": sessionJSON(s)]
         }
 
         m.register("session.stop") { [unowned self] _, p in
@@ -391,7 +428,7 @@ extension MindmillEngine {
             let items = s.chat.items.filter { $0.role == .user || $0.role == .assistant }.suffix(p["last"]?.int ?? 4)
             let last = items.last { $0.role == .assistant }?.text ?? ""
             return ActionResult(last.isEmpty ? "Nothing from \(Brain.name) yet." : String(last.prefix(600)),
-                                data: ["items": .array(items.map(Self.itemJSON))])
+                                data: ["items": .array(items.map { itemJSON(s, $0) })])
         }
         a.register("session.start") { [unowned self] p in
             let space: SessionSpace = p["space"]?.string == "build" ? .build : .plan
@@ -513,9 +550,9 @@ extension MindmillEngine {
 
         // MARK: Factories
 
-        a.register("factories.status") { [unowned self] _ in
+        a.register("factories.status") { [unowned self] p in
             factories.loadIfNeeded()
-            let list = factories.list
+            let list = factories.relevant(to: p["scope"]?.string)
             guard !list.isEmpty else { return ActionResult("There are no factories yet.") }
             let lines = list.map { f -> String in
                 guard let run = f.run else { return "\(f.name) hasn't run" }
@@ -538,8 +575,9 @@ extension MindmillEngine {
         a.register("factory.start") { [unowned self] p in
             let f = try factories.param(p)
             guard f.rules.problems.isEmpty else { throw ActionError(f.rules.problems.joined(separator: " ")) }
+            let windingDown = f.run?.status == .windingDown
             factories.start(f.id)
-            return ActionResult("Started \(f.name).")
+            return ActionResult(windingDown ? "\(f.name) keeps running." : "Started \(f.name).")
         }
         a.register("factory.pause") { [unowned self] p in
             let f = try factories.param(p)
@@ -577,9 +615,13 @@ extension MindmillEngine {
         }
         a.register("factory.stop") { [unowned self] p in
             let f = try factories.param(p)
+            if f.run?.status == .windingDown {
+                factories.stopNow(f.id)
+                return ActionResult("Stopped \(f.name) at once. Starting it again carries on where its sessions were.")
+            }
             guard f.run?.status == .running else { throw ActionError("\(f.name) isn't running.") }
             factories.stop(f.id)
-            return ActionResult("Stopping \(f.name). Its sessions finish the step they're on.")
+            return ActionResult("Stopping \(f.name). Its sessions finish the step they're on; stop it again to stop them at once.")
         }
         a.register("factory.settings") { [unowned self] p in
             let f = try factories.param(p)
@@ -679,6 +721,16 @@ extension MindmillEngine {
         if let sender = item.sender {
             o["from"] = ["name": .string(sender.name), "kind": .string(sender.kind.rawValue)]
             o["body"] = .string(sender.body)
+        }
+        return .object(o)
+    }
+
+    /// As `itemJSON(_:)`, with `previews` when the reply shows options to look at (open
+    /// `preview.get {delivery: id, path: "index.html"}`).
+    func itemJSON(_ s: WorkSession, _ item: ClaudeChat.Item) -> JSONValue {
+        guard case .object(var o) = Self.itemJSON(item) else { return Self.itemJSON(item) }
+        if let p = choicePreviews(s, item) {
+            o["previews"] = ["id": .string(p.id), "titles": .array(p.titles.map(JSONValue.string))]
         }
         return .object(o)
     }

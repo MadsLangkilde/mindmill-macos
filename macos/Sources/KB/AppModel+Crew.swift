@@ -68,8 +68,8 @@ extension AppModel {
     func userAnswered(_ s: WorkSession, _ text: String) { engine.sessions.userAnswered(s, text) }
 
     /// A blank Build session, shown at once; listed once something is written in it.
-    func quickStartSession(project: String?) {
-        let s = engine.sessions.startQuick(project: project)
+    func quickStartSession(project: String?, incognito: Bool = false) {
+        let s = engine.sessions.startQuick(project: project, incognito: incognito)
         mode = .build
         buildSelection = s.id
     }

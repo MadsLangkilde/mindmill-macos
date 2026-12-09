@@ -47,6 +47,8 @@ struct ProjectsSheet: View {
     @State private var confirmCancel = false
     /// A new project's instance by its key, when it isn't the open one.
     @State private var targets: [String: String] = [:]
+    /// Opened to add a project to this product: its add options come first.
+    @State private var addingTo: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -120,7 +122,7 @@ struct ProjectsSheet: View {
                     Divider()
                 }
                 ProjectEditor(draft: Binding(get: { drafts[key] ?? ProjectDraft() }, set: { drafts[key] = $0 }),
-                              registry: registry, scanAfter: $scanAfter)
+                              registry: registry, scanAfter: $scanAfter, addFirst: addingTo == key)
                     .id(key)
             }
         } else {
@@ -200,12 +202,7 @@ struct ProjectsSheet: View {
             addProject()
         case .project(let id, let addLocation):
             selection = drafts[id] != nil ? id : order.first
-            if addLocation, let id = selection {
-                DispatchQueue.main.async {
-                    let urls = model.chooseFolders(message: "Choose folders to add to \(drafts[id]?.title ?? "the project")", multiple: true)
-                    for url in urls { drafts[id]?.addLocation(path: url.path, name: ProjectEditor.name(for: url), withScope: true) }
-                }
-            }
+            addingTo = addLocation ? selection : nil
         case .newScope(let id):
             selection = drafts[id] != nil ? id : order.first
             if let id = selection { drafts[id]?.addScope() }
@@ -256,6 +253,7 @@ struct ProjectEditor: View {
     @Binding var draft: ProjectDraft
     let registry: Registry
     @Binding var scanAfter: Bool
+    var addFirst = false
 
     static func name(for url: URL) -> String {
         let n = url.lastPathComponent
@@ -264,8 +262,13 @@ struct ProjectEditor: View {
 
     var body: some View {
         Form {
-            projectSection
-            locationsSection
+            if addFirst {
+                locationsSection
+                projectSection
+            } else {
+                projectSection
+                locationsSection
+            }
             scopesSection
             if !draft.removed.isEmpty { removedSection }
             if draft.isNew {
@@ -317,14 +320,8 @@ struct ProjectEditor: View {
                             },
                             remove: { draft.removeLocation(loc.id) })
             }
-            ChipRow(spacing: 10) {
-                Button {
-                    for url in model.chooseFolders(message: "Choose the folders \(draft.title.isEmpty ? "the product" : draft.title)'s code is in", multiple: true) {
-                        draft.addLocation(path: url.path, name: Self.name(for: url), withScope: true)
-                    }
-                } label: {
-                    Label(draft.locations.isEmpty ? "Choose Folders…" : "Add Project…", systemImage: "folder.badge.plus")
-                }
+            AddLocationChoices(product: draft.title.isEmpty ? "the product" : draft.title) { path, name in
+                draft.addLocation(path: path, name: name, withScope: true)
             }
         } header: {
             Text("Projects")
@@ -382,6 +379,176 @@ struct ProjectEditor: View {
                     }
                     Button("Keep") { draft.restoreScope(r.id) }
                 }
+            }
+        }
+    }
+}
+
+/// The two ways to add a project: a folder already on this Mac, or a git repository cloned into a folder picked here.
+private struct AddLocationChoices: View {
+    @Environment(AppModel.self) private var model
+    let product: String
+    let add: (_ path: String, _ name: String) -> Void
+    @State private var cloning = false
+    @State private var url = ""
+    @State private var parent = ""
+    @State private var folder = ""
+    @State private var running = false
+    @State private var problem: String?
+    /// The server wanted a sign-in: which one, to offer the ways in.
+    @State private var signIn: CloneSignInNeeded?
+    @State private var username = ""
+    @State private var token = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ChipRow(spacing: 10) {
+                Button {
+                    for url in model.chooseFolders(message: "Choose the folders \(product)'s code is in", multiple: true) {
+                        add(url.path, ProjectEditor.name(for: url))
+                    }
+                } label: { Label("Choose Folder on This Mac…", systemImage: "folder.badge.plus") }
+                Button { cloning.toggle() } label: { Label("Clone from Git…", systemImage: "arrow.down.circle") }
+                    .disabled(running)
+            }
+            if cloning { cloneForm }
+        }
+    }
+
+    private var guessed: String { GitClone.folderName(url) ?? "" }
+
+    private var cloneForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Git URL", text: $url, prompt: Text("https://github.com/owner/repo.git"))
+                .textFieldStyle(.roundedBorder)
+                .disabled(running)
+            AdaptiveCardLayout(spacing: 8, stackedSpacing: 6, minInfoWidth: 200) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Into").font(.caption).foregroundStyle(.secondary)
+                    Text(parent.isEmpty ? "Choose a folder" : parent)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(parent.isEmpty ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Choose…") {
+                    if let picked = model.chooseFolders(message: "Choose the folder to clone into", multiple: false).first {
+                        parent = Registry.tildePath(picked.path, home: NSHomeDirectory())
+                    }
+                }
+                .disabled(running)
+            }
+            TextField("Folder name", text: $folder, prompt: Text(guessed.isEmpty ? "named after the repository" : guessed))
+                .textFieldStyle(.roundedBorder)
+                .disabled(running)
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let signIn { signInPanel(signIn) }
+            ChipRow(spacing: 8) {
+                Button {
+                    clone()
+                } label: {
+                    if running {
+                        HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Cloning…") }
+                    } else {
+                        Text("Clone and Add")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(running || !GitClone.isRemote(url) || parent.isEmpty)
+                Button("Cancel") { cloning = false; problem = nil; signIn = nil; token = "" }
+                    .buttonStyle(.borderless)
+                    .disabled(running)
+            }
+            Text("Mindmill clones it with git on this Mac and adds the folder as a project. It uses your git sign-in, or the GitHub or Azure CLI's when you're signed in there.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .onAppear { if parent.isEmpty { parent = Self.defaultParent } }
+    }
+
+    /// ~/projects when there is one, else the home folder.
+    static var defaultParent: String {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/projects", isDirectory: &dir) && dir.boolValue ? "~/projects" : "~"
+    }
+
+    /// Ways in when the server wants a sign-in: the GitHub or Azure CLI's sign-in where it applies, or a user name and
+    /// access token, which git keeps for later pulls.
+    @ViewBuilder private func signInPanel(_ need: CloneSignInNeeded) -> some View {
+        let host = need.host
+        VStack(alignment: .leading, spacing: 8) {
+            switch host {
+            case .github?:
+                ChipRow(spacing: 8) {
+                    Button { model.runInTerminal(["gh auth login --hostname github.com --git-protocol https --web"], name: "github-sign-in") } label: {
+                        Label("Sign In with GitHub…", systemImage: "person.badge.key")
+                    }
+                    Button("Try Again") { clone() }.disabled(running)
+                }
+                Text("Signs the GitHub CLI in from Terminal, in your browser. Then Try Again. Needs the GitHub CLI (brew install gh).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            case .azureDevOps?:
+                ChipRow(spacing: 8) {
+                    Button { model.startAzureLogin() } label: { Label("Sign In with Azure…", systemImage: "person.badge.key") }
+                        .disabled(model.azureSignIn.isWaiting)
+                    Button("Try Again") { clone() }.disabled(running)
+                }
+                Text(model.azureSignIn.isWaiting ? "Finish signing in in your browser, then Try Again."
+                     : "Signs the Azure CLI in, in your browser. Then Try Again.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            default:
+                EmptyView()
+            }
+            Text(host == .github || host?.isAzure == true ? "Or use an access token" : "Sign in with an access token")
+                .font(.callout.weight(.medium))
+            TextField("User name", text: $username, prompt: Text(host?.isAzure == true ? "any name" : "your user name"))
+                .textFieldStyle(.roundedBorder)
+            SecureField("Access token or password", text: $token)
+                .textFieldStyle(.roundedBorder)
+            ChipRow(spacing: 8) {
+                Button("Clone with Token") { clone() }
+                    .disabled(running || token.trimmingCharacters(in: .whitespaces).isEmpty)
+                if let page = host?.tokenPage, let link = URL(string: page) {
+                    Link("Make a Token…", destination: link)
+                }
+            }
+            Text((host?.tokenHint ?? "") + " Git keeps it in your keychain for later pulls.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func clone() {
+        running = true
+        problem = nil
+        let name = folder.trimmingCharacters(in: .whitespaces)
+        let secret = token.trimmingCharacters(in: .whitespaces)
+        Task {
+            do {
+                let made = try await model.engine.cloneRepository(url: url, into: parent, name: name.isEmpty ? nil : name,
+                                                                  username: secret.isEmpty ? nil : username, token: secret.isEmpty ? nil : secret)
+                running = false
+                guard let path = made["path"]?.string else { return }
+                let full = (path as NSString).expandingTildeInPath
+                add(full, ProjectEditor.name(for: URL(fileURLWithPath: full)))
+                url = ""
+                folder = ""
+                token = ""
+                signIn = nil
+                cloning = false
+            } catch let need as CloneSignInNeeded {
+                running = false
+                signIn = need
+                problem = need.localizedDescription
+            } catch {
+                running = false
+                problem = error.localizedDescription
             }
         }
     }

@@ -566,6 +566,23 @@ extension MindmillEngine {
             return ActionResult("Noted.", data: ["id": .string(id.rawValue)])
         }
 
+        a.register("notes.list") { [unowned self] p in
+            let notes = index.entries(project: try scopeParam(p), section: .notes)
+                .filter { NoteStatus(rawValue: $0.rawStatus) != .filed }.prefix(20)
+            let speech = notes.isEmpty ? "No open notes."
+                : "\(ActionText.count(notes.count, "open note")): " + ActionText.list(notes.prefix(3).map(\.title)) + "."
+            return ActionResult(speech, data: ["entries": .array(notes.map(RemotePayloads.entrySummary))])
+        }
+
+        a.register("note.append") { [unowned self] p in
+            let id = try entryParam(p)
+            guard let text = p["text"]?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ActionError("What should I add?") }
+            guard let note = index.entry(id), note.section == .notes else { throw ActionError("That isn't one of your notes.") }
+            _ = try await cli.run(["note", "add", "--to", id.rawValue, "--text", text])
+            reload()
+            return ActionResult("Added to “\(note.title)”.", data: ["id": .string(id.rawValue)])
+        }
+
         a.register("note.discuss") { [unowned self] p in
             let s = noteSession(.discuss, try entryParam(p), spoken: p["spoken"]?.bool == true, show: false)
             return ActionResult("Talking it through in its session.", data: ["session": .string(s.id)])

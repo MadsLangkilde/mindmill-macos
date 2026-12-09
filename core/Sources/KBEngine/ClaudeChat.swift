@@ -54,6 +54,7 @@ public final class ClaudeChat {
     public private(set) var commands: [String] = []
     /// Tool calls refused in the last turn, as `Tool(detail)`.
     public private(set) var denials: [String] = []
+    private var deniedThisTurn = false
     /// Session windows show each tool call as a `.tool` item; other chats only show the activity.
     @ObservationIgnored public var showsTools = false
 
@@ -91,7 +92,11 @@ public final class ClaudeChat {
     @ObservationIgnored private var turnLimit: ClaudeLimit?
     @ObservationIgnored private var hiddenTags: Set<String> = []
 
-    public var isBusy: Bool { pending > 0 }
+    /// Claude carries on by itself, with nothing of ours pending: after a background task or subagent it started
+    /// finished, Claude Code starts a turn of its own. Until that turn's result.
+    public private(set) var selfStarted = false
+
+    public var isBusy: Bool { pending > 0 || selfStarted }
 
     public init() {}
 
@@ -108,6 +113,7 @@ public final class ClaudeChat {
         self.mode = mode
         sessionID = nil
         pending = 0
+        selfStarted = false
         activity = nil
         lastError = nil
         listener = Task { [weak self] in
@@ -203,6 +209,7 @@ public final class ClaudeChat {
         session = nil
         isRunning = false
         pending = 0
+        selfStarted = false
         pendingTags = []
         activity = nil
         mode = nil
@@ -239,6 +246,7 @@ public final class ClaudeChat {
             // The turn's error result says the same; the transcript shows it once, as the limit.
             break
         case .assistantText(let t):
+            noteOutput()
             turnHadText = true
             if !isHiddenTurn {
                 items.append(Item(role: .assistant, text: t))
@@ -247,16 +255,23 @@ public final class ClaudeChat {
         case .textDelta:
             break
         case .toolUse(let name):
+            noteOutput()
             activity = name
         case .toolDetail(let name, let summary):
+            noteOutput()
             activity = "\(name): \(summary)"
             if showsTools && !isHiddenTurn { items.append(Item(role: .tool, text: "\(name)\t\(summary)")) }
         case .commands(let list):
             commands = list
         case .denied(let list):
             denials = list
+            deniedThisTurn = true
         case .turnResult(let text, let isError, let tag):
+            // A turn that ended without a refusal means Claude went on without that tool: nothing waits on the user.
+            if !deniedThisTurn { denials = [] }
+            deniedThisTurn = false
             pending = max(0, pending - 1)
+            selfStarted = false
             activity = nil
             let hidden = tag.map { hiddenTags.contains($0) } ?? false
             if let tag { hiddenTags.remove(tag) }
@@ -294,6 +309,7 @@ public final class ClaudeChat {
         case .exited:
             isRunning = false
             pending = 0
+            selfStarted = false
             pendingTags = []
             activity = nil
         }
@@ -301,6 +317,11 @@ public final class ClaudeChat {
     }
 
     @ObservationIgnored private var currentTag: String?
+
+    /// Output while nothing of ours is pending: Claude works on a turn it started itself.
+    private func noteOutput() {
+        if pending == 0, !selfStarted { selfStarted = true }
+    }
 
     /// What the transcript says where a limit stopped the turn.
     public static func limitLine(_ l: ClaudeLimit, now: Date = Date()) -> String {

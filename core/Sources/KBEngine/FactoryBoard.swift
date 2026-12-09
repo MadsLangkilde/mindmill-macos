@@ -303,3 +303,68 @@ struct RepoGit: Sendable {
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
+
+// MARK: Sessions about a factory
+
+extension FactoryLoop {
+    /// `about` of a session the user started about a factory.
+    public static func about(_ factoryID: String) -> String { "factory:\(factoryID)" }
+
+    public static func factoryID(about: String?) -> String? {
+        guard let about, about.hasPrefix("factory:") else { return nil }
+        let id = String(about.dropFirst("factory:".count))
+        return id.isEmpty ? nil : id
+    }
+
+    /// The factories that work in the chosen project or scope (or in a scope it includes); every one for nil or All.
+    public func relevant(to scope: String?) -> [Factory] {
+        loadIfNeeded()
+        guard let visible = engine.index.visibleScopes(scope) else { return list }
+        return list.filter { !visible.isDisjoint(with: $0.rules.scopes) }
+    }
+
+    /// The sessions the user started about this factory, newest first.
+    public func sessions(about id: String) -> [WorkSession] {
+        let key = Self.about(id)
+        return sessions.buildSessions.filter { $0.about == key && $0.role != .overseer && !sessions.isArchived($0) }
+            .sorted { $0.updated > $1.updated }
+    }
+
+    /// A Build session about the factory, in its scope unless another is given, that knows what the factory is doing.
+    @discardableResult
+    public func newSession(about id: String, scope: String? = nil, message: String? = nil, spoken: Bool = false,
+                           incognito: Bool = false, show: Bool = false) -> WorkSession {
+        let f = factory(id)
+        let project = scope ?? f?.rules.scopes.first
+        let subject = f.map { AskSubject.text(context($0), title: $0.name, project: project) }
+        let s = sessions.newSession(title: f.map { "About \($0.name)" }, project: project, subject: subject,
+                                   message: message, about: Self.about(id), show: show, space: .build, incognito: incognito,
+                                   spoken: spoken)
+        // Nothing is kept of one left before anything is written in it.
+        if message == nil, s.keeping == nil { s.keeping = .undecided }
+        return s
+    }
+
+    /// What a session about the factory is told about it, in front of the first message.
+    func context(_ f: Factory) -> String {
+        var lines = ["This session is about the software factory “\(f.name)”, which works on \(f.rules.scopes.joined(separator: ", "))."]
+        if let run = f.run {
+            let board = boardJSON(f)
+            if let summary = board["summary"]?.string, !summary.isEmpty { lines.append("Now: \(summary)") }
+            let tasks = run.activeTasks
+            if !tasks.isEmpty {
+                lines.append("Working on: " + tasks.map { "#\($0.workItem) \($0.title)" }.joined(separator: "; ") + ".")
+            }
+            let questions = run.openQuestions
+            if !questions.isEmpty {
+                lines.append("Open questions: " + questions.map { q in q.workItem.map { "#\($0): \(q.text)" } ?? q.text }.joined(separator: " | "))
+            }
+            let recent = run.events.suffix(10).map { "- \($0.text)" }
+            if !recent.isEmpty { lines.append("Its latest log:\n" + recent.joined(separator: "\n")) }
+        } else {
+            lines.append("It hasn't run yet.")
+        }
+        lines.append("The user starts, pauses and stops it, and changes its rules, in the Mindmill app; tell them what to do there when that is what they need.")
+        return lines.joined(separator: "\n")
+    }
+}

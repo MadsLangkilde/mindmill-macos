@@ -29,6 +29,7 @@ public enum RemotePayloads {
         let status = run == nil ? "never" : run!.isPaused ? "paused" : run!.status.rawValue
         return [
             "id": .string(f.id), "name": .string(f.name), "status": .string(status),
+            "scopes": .array(f.rules.scopes.map(JSONValue.string)),
             "progress": run?.progress().map { .number($0) } ?? .null,
             "maxParallel": .number(Double(f.rules.maxParallel)), "questionsMode": .string(f.rules.questions.rawValue),
             "tasks": .array((run?.activeTasks ?? []).map { t in

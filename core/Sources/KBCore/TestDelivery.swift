@@ -29,6 +29,10 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
     public var fixes: String?
     /// Why it failed and what to try, for a failed one.
     public var diagnosis: TestDiagnosis?
+    /// The app's version as its build says (Android versionName, iOS CFBundleShortVersionString), for kinds that have one.
+    public var versionName: String?
+    /// Android versionCode, iOS CFBundleVersion.
+    public var versionCode: String?
 
     public init(id: String = UUID().uuidString.prefix(10).lowercased(), scope: String, target: String, kind: DeliveryKind, title: String,
                 created: Date = Date(), state: State = .building) {
@@ -72,7 +76,36 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let url { d["url"] = .string(url) }
         if let size { d["size"] = .number(Double(size)) }
         if let fixes { d["fixes"] = .string(fixes) }
+        addVersion(&d)
         return .object(d)
+    }
+
+    private func addVersion(_ d: inout [String: JSONValue]) {
+        guard kind.hasVersion else { return }
+        if let versionName { d["versionName"] = .string(versionName) }
+        if let versionCode { d["versionCode"] = .string(versionCode) }
+    }
+
+    /// "Version 1.4.0 · code 52" (Android) or "Version 1.4.0 · build 52" (iOS); nil for a website or when the build
+    /// didn't say.
+    public var versionLabel: String? {
+        guard kind.hasVersion, versionName != nil || versionCode != nil else { return nil }
+        let code = versionCode.map { (kind == .apk ? "code " : "build ") + $0 }
+        return ([versionName.map { "Version " + $0 }, code].compactMap { $0 }).joined(separator: " · ")
+    }
+
+    /// Whether this build takes `old`'s place in the list, so trying again doesn't make the list ever longer: an
+    /// earlier build of the same target from the same copy of the code that failed, that is the same app version, or
+    /// (for a dev server link) that points at the same server. A failed build a session is fixing stays until its fix
+    /// comes, which takes its place whichever copy it was built from.
+    public func replaces(_ old: TestDelivery) -> Bool {
+        guard old.id != id, old.scope == scope, old.target == target, old.state != .building else { return false }
+        if fixes == old.id { return true }
+        guard old.session == session else { return false }
+        if old.state == .failed { return old.fix?.pending != true }
+        if kind == .url, old.kind == .url { return true }
+        guard kind.hasVersion, old.kind == kind, let name = versionName, let code = versionCode else { return false }
+        return old.versionName == name && old.versionCode == code
     }
 
     /// The build or the install went wrong: something a session can fix.
@@ -90,6 +123,7 @@ public struct TestDelivery: Codable, Equatable, Sendable, Identifiable {
         if let fixes { d["fixes"] = .string(fixes) }
         if let fix { d["fix"] = fix.json }
         if state == .failed, let diagnosis { d["diagnosis"] = diagnosis.json }
+        addVersion(&d)
         return .object(d)
     }
 
@@ -120,6 +154,32 @@ extension TestDelivery {
         if upper.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") { return "The phone doesn't have room for it. Free some space, then install again." }
         if upper.contains("INSTALL_FAILED_ABORTED") || said.localizedCaseInsensitiveContains("user rejected") { return "The install was cancelled on the phone." }
         return "Not installed on the phone: \(said)"
+    }
+}
+
+/// A test build's version, read from what the build tools leave behind.
+public enum BuildVersion {
+    /// From the `output-metadata.json` the Android Gradle plugin writes beside the APKs it makes: the element for
+    /// `apk` (by file name), else the first.
+    public static func fromOutputMetadata(_ data: Data, apk: String) -> (name: String?, code: String?)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let elements = obj["elements"] as? [[String: Any]], !elements.isEmpty else { return nil }
+        let e = elements.first { ($0["outputFile"] as? String) == apk } ?? elements[0]
+        let name = (e["versionName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let code = (e["versionCode"] as? NSNumber).map { $0.stringValue } ?? (e["versionCode"] as? String)
+        return name == nil && code == nil ? nil : (name, code)
+    }
+
+    /// From `aapt2 dump badging`: `package: name='x' versionCode='52' versionName='1.4.0' …`.
+    public static func fromBadging(_ output: String) -> (name: String?, code: String?)? {
+        guard let line = output.split(separator: "\n").first(where: { $0.hasPrefix("package:") }) else { return nil }
+        func value(_ key: String) -> String? {
+            guard let start = line.range(of: " \(key)='") else { return nil }
+            let v = line[start.upperBound...].prefix { $0 != "'" }
+            return v.isEmpty ? nil : String(v)
+        }
+        let name = value("versionName"), code = value("versionCode")
+        return name == nil && code == nil ? nil : (name, code)
     }
 }
 
@@ -158,6 +218,14 @@ public enum DeliveryFiles {
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
         case "svg": return "image/svg+xml"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "mp4": return "video/mp4"
+        case "webm": return "video/webm"
         case "txt", "log": return "text/plain"
         default: return "application/octet-stream"
         }
@@ -262,95 +330,5 @@ public struct TestRunSummary: Codable, Equatable, Sendable {
             .filter { l in ["fail", "error", "✘", "assert"].contains { l.lowercased().contains($0) } }
             .map { String($0.trimmingCharacters(in: .whitespaces).prefix(240)) }
         return TestRunSummary(passed: max(0, passed), failed: failed, lines: Array(failing.prefix(30)), exitCode: exitCode)
-    }
-}
-
-/// A card on the phone at a checkpoint: what changed, how the tests went, screenshots, and what to do next.
-public struct TestReviewCard: Codable, Equatable, Sendable, Identifiable {
-    public struct Image: Codable, Equatable, Sendable {
-        public var title: String
-        public var path: String
-        /// The same view from the card before, to compare.
-        public var before: String?
-
-        public init(title: String, path: String, before: String? = nil) {
-            self.title = title
-            self.path = path
-            self.before = before
-        }
-    }
-
-    public var id: String
-    public var scope: String
-    public var target: String?
-    public var title: String
-    public var summary: String
-    public var workItem: Int?
-    public var session: String?
-    public var factory: String?
-    public var tests: TestRunSummary?
-    public var images: [Image]
-    public var delivery: String?
-    /// The phone platform its build is for (from the delivery); nil when any phone can use it.
-    public var platform: String?
-    public var actions: [String]
-    public var created: Date
-    /// What the user answered, once they did.
-    public var response: String?
-
-    public init(id: String = UUID().uuidString.prefix(10).lowercased(), scope: String, target: String? = nil, title: String, summary: String,
-                workItem: Int? = nil, session: String? = nil, factory: String? = nil, tests: TestRunSummary? = nil, images: [Image] = [],
-                delivery: String? = nil, actions: [String] = TestReviewCard.allActions, created: Date = Date()) {
-        self.id = id
-        self.scope = scope
-        self.target = target
-        self.title = title
-        self.summary = summary
-        self.workItem = workItem
-        self.session = session
-        self.factory = factory
-        self.tests = tests
-        self.images = images
-        self.delivery = delivery
-        self.actions = actions
-        self.created = created
-    }
-
-    public static let allActions = ["approve", "pause", "change", "install"]
-
-    /// The `review.card` event, as docs/remote-api.md has it.
-    public var json: JSONValue {
-        var d: [String: JSONValue] = [
-            "id": .string(id), "scope": .string(scope), "title": .string(title), "summary": .string(summary),
-            "tests": tests?.json ?? ["passed": 0, "failed": 0, "lines": []],
-            "images": .array(images.map { i in
-                var o: [String: JSONValue] = ["title": .string(i.title), "path": .string(i.path)]
-                if let b = i.before { o["before"] = .string(b) }
-                return .object(o)
-            }),
-            "actions": .array(actions.map(JSONValue.string)),
-        ]
-        if let workItem { d["workItem"] = .number(Double(workItem)) }
-        if let session { d["session"] = .string(session) }
-        if let factory { d["factory"] = .string(factory) }
-        if let delivery { d["delivery"] = .string(delivery) }
-        if let platform { d["platform"] = .string(platform) }
-        return .object(d)
-    }
-
-    /// Screenshots of the card before, matched by title, become this card's "before" images. Returns the files to
-    /// copy from the earlier card's folder into this one's (from, to), since a card only serves its own folder.
-    @discardableResult
-    public mutating func compare(with previous: TestReviewCard?) -> [(from: String, to: String)] {
-        guard let previous else { return [] }
-        var copies: [(from: String, to: String)] = []
-        for i in images.indices {
-            if let old = previous.images.first(where: { $0.title == images[i].title }) {
-                let name = "before-" + old.path
-                images[i].before = name
-                copies.append((old.path, name))
-            }
-        }
-        return copies
     }
 }

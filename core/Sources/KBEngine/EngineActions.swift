@@ -367,6 +367,27 @@ extension MindmillEngine {
         ]
     }
 
+    /// Facts waiting for the user's yes in every scope: new ones proposed, and changes to facts already there.
+    public func pendingFacts() -> [KBEntry] {
+        var seen = Set<EntryID>()
+        return index.projects.flatMap { index.entries(project: $0.id, section: .inbox) }
+            .filter { ($0.isFactProposal || $0.isFactChange) && seen.insert($0.id).inserted }
+            .sorted { $0.date > $1.date }
+    }
+
+    func pendingFactJSON(_ e: KBEntry) -> JSONValue {
+        var o: [String: JSONValue] = ["id": .string(e.id.rawValue), "title": .string(e.title), "scope": .string(e.project),
+                                      "kind": .string(e.isFactChange ? "change" : "new"), "text": .string(e.summary)]
+        if let v = e.field("reason") { o["reason"] = .string(v) }
+        if let v = e.field("question") { o["question"] = .string(v) }
+        if let v = e.proposedBy { o["proposedBy"] = .string(v) }
+        if let u = e.field("updates") {
+            o["updates"] = .string(u)
+            if let fact = EntryID(u).flatMap(index.entry) { o["updatesTitle"] = .string(fact.title) }
+        }
+        return .object(o)
+    }
+
     public func factProposals(project: String) -> [KBEntry] {
         index.entries(project: project, section: .inbox).filter(\.isFactProposal)
     }

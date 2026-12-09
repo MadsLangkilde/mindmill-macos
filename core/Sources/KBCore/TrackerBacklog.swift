@@ -377,6 +377,7 @@ extension TrackerBacklog.Item {
         case .inPR: stage = .inPR
         case .resolved, .done: stage = .resolved
         }
-        return MyWork.Item(id: id, type: type, title: title, state: state, sprint: sprint, project: scope, url: url, stage: stage, prs: [])
+        return MyWork.Item(id: id, type: type, title: title, state: state, sprint: sprint, project: scope, url: url, stage: stage, prs: [],
+                           tags: tags.isEmpty ? nil : tags)
     }
 }

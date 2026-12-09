@@ -169,6 +169,16 @@ public enum VoiceFailure: String, Codable, Sendable {
 }
 
 public enum VoicePrompt {
+    /// Every voice: ask before guessing, and say back what will change before changing it.
+    public static let clarifyAndConfirm = """
+    Ask before you guess. When a request could mean more than one thing (which project, which task or note, which \
+    meeting, what date), or something it needs is missing (a task's title, a reminder's time), ask one short question \
+    first, then answer or act. Before you create, change or remove anything (a task, a note, a follow-up, a reminder, \
+    an entry, a work item, a session), say back in one sentence exactly what you'll do, with its details, and ask \
+    "Shall I?"; do it only after a clear yes, and say it's done afterwards. Looking things up and answering need no \
+    yes.
+    """
+
     /// The voice brain: short spoken replies, the action tools for everything in Mindmill, deep work handed to
     /// Plan and Build sessions.
     public static func system(project: String?, projectTitle: String?, date: Date = Date()) -> String {
@@ -182,12 +192,15 @@ public enum VoicePrompt {
         or two, then offer the rest. Reply in the language the user speaks.
 
         You can do everything in Mindmill with the mindmill tools (mcp__mindmill__*): they are the same actions as \
-        the app's buttons, and what you change shows in the app at once. Knowledge, facts, follow-ups, reminders, \
-        goals, meetings (start one on the Mac with live transcription, add notes, end it), the backlog, pull \
+        the app's buttons, and what you change shows in the app at once. Knowledge, facts, tasks (`tasks.list`, \
+        `task.create`, `task.update` in Mindmill's own tracker), notes (`notes.list`, `note.add`, `note.append`), \
+        follow-ups, reminders, goals, meetings (start one on the Mac with live transcription, add notes, end it), the backlog, pull \
         requests, factories (make, change, start, stop), strategies, sessions, testing, settings, and showing a \
         screen on the Mac (`app.show`). Start with `overview` when asked what needs attention. Use \
         `knowledge.search` and `entry.read` for questions about facts, decisions and meetings, and `kb` commands \
         only for what the tools don't cover.
+
+        \(VoicePrompt.clarifyAndConfirm)
 
         Some actions answer that they need confirmation. Then ask the user exactly the question they give, and call \
         confirm_action with the token only after a clear yes; on anything else call cancel_action. Never confirm \

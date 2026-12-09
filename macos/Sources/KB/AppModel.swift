@@ -204,12 +204,11 @@ final class AppModel {
         }
     }
     /// Build mode's detail: nil is the overview, otherwise a session id.
-    var buildSelection: String? {
-        didSet {
-            // A Quick Start session left before anything was written in it goes away.
-            if oldValue != buildSelection, let old = engine.sessions.session(oldValue) { engine.sessions.discardIfEmpty(old) }
-        }
-    }
+    var buildSelection: String?
+    /// An archived session the user clicked: Mindmill asks whether to bring it back before opening it.
+    var restoreAsk: RestoreAsk?
+    /// Items whose own conversation with Mindmill is open under them.
+    var openItemChats: Set<String> = []
     /// The Mindmill the window shows: nil is this Mac's, otherwise another one's `MindmillLink.id`.
     var selectedMindmill: String?
     /// The scope chosen among another Mindmill's shared factories; nil shows them all.
@@ -309,6 +308,9 @@ final class AppModel {
     var promptHistory = PromptHistory(entries: UserDefaults.standard.stringArray(forKey: AppModel.promptHistoryKey) ?? [])
     /// Signing the Azure CLI in again when the Azure DevOps tools say its sign-in expired.
     let azureSignIn = AzureCLISignIn()
+    /// Build's and Plan's panes, each their own.
+    let buildLayout = PaneLayout(key: "buildPaneRows")
+    let planLayout = PaneLayout(key: "planPaneRows")
     var selectedPR: Int?
     /// `kb pr show` per pull request: its comment threads.
     var prDetails: [Int: PullRequest] = [:]
@@ -431,6 +433,13 @@ final class AppModel {
         engine.myNames = { [weak self] in self?.myNames ?? [] }
         engine.onTrackerChanged = { [weak self] in self?.refreshTracker(force: true) }
         wireSessions()
+        for layout in [buildLayout, planLayout] {
+            // A session left before anything was written in it goes away.
+            layout.onLeave = { [weak self] id in
+                guard let self, let s = engine.sessions.session(id) else { return }
+                engine.sessions.discardIfEmpty(s)
+            }
+        }
         engine.onReload.append { [weak self] loaded in self?.engineReloaded(loaded) }
         engine.structureExtras = { [weak self] scope in self?.structureExtras(scope: scope) ?? StructureExtras() }
         AppAppearance.apply()

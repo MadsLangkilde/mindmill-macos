@@ -45,6 +45,11 @@ extension AppModel {
 
     func badges(_ s: WorkSession) -> SessionBadges { engine.sessions.badges(s) }
 
+    /// Claude works in the session now, or in one under it.
+    func isWorking(_ s: WorkSession) -> Bool {
+        s.chat.isBusy || (s.role == .lead && members(of: s).contains { $0.chat.isBusy })
+    }
+
     func status(_ s: WorkSession) -> SessionStatus { engine.sessions.status(s) }
 
     func isArchived(_ s: WorkSession) -> Bool { engine.sessions.isArchived(s) }
@@ -138,16 +143,28 @@ struct SessionBadgePills: View {
         if session.limitStopped, let limit = model.engine.usage.limit {
             Chip(text: "Limit · carries on \(ClaudeLimit.when(limit.resetsAt ?? limit.resumeAt))", color: .orange, systemImage: "hourglass")
                 .help(limit.text(brain: Brain.name))
-        } else if let activity = badges.activity { StatusPill(status: activity, compact: compact) }
+        } else if let activity = badges.activity, activity != .running {
+            // Working shows as the row's green glow and its corner word, not as a pill.
+            StatusPill(status: activity, compact: compact)
+        }
+        if session.chat.isBusy, let ask = session.overviewAsk {
+            StatusPill(status: .needsInput, compact: compact).help("Asks you: \(ask.question)")
+        }
         if let work = badges.work {
             StatusPill(status: work, compact: compact)
                 .help(workHelp(work))
         }
-        if showsLanding, session.space == .build, let l = model.engine.sessions.landing(session) {
+        if showsLanding, session.space == .build, !isSpike, let l = model.engine.sessions.landing(session) {
             Chip(text: l.title, color: FactoryLaneStyle.landingColor(l), systemImage: "arrow.triangle.branch")
                 .help(l.detail)
         }
         if let problem = model.prProblem(session) { ProblemPill(problem: problem, compact: compact) }
+    }
+
+    /// A spike's code isn't meant for main, so where it is says nothing.
+    private var isSpike: Bool {
+        guard let about = session.about else { return false }
+        return model.myWork?.items.first { $0.sessionKey == about }?.start == .investigate
     }
 
     private func workHelp(_ work: SessionStatus) -> String {
@@ -169,13 +186,17 @@ struct SessionTitleBlock: View {
         let split = SessionTitle.split(session.title)
         let badges = model.badges(session)
         VStack(alignment: .leading, spacing: 2) {
-            (session.isIncognito ? Text(Image(systemName: "eye.slash")).foregroundStyle(.secondary) + Text(" ") + Text(split.text) : Text(split.text))
-                .font(.callout.weight(bold ? .semibold : .regular))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                (session.isIncognito ? Text(Image(systemName: "eye.slash")).foregroundStyle(.secondary) + Text(" ") + Text(split.text) : Text(split.text))
+                    .font(.callout.weight(bold ? .semibold : .regular))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if model.isWorking(session) { WorkingWord() }
+            }
             ChipRow(spacing: 5) {
-                SessionBadgePills(session: session, badges: badges, compact: true)
-                Text(caption(ref: split.ref, running: badges.activity == .running))
+                SessionBadgePills(session: session, badges: badges, compact: true, showsLanding: false)
+                Text(caption(ref: split.ref))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -187,12 +208,90 @@ struct SessionTitleBlock: View {
         }
     }
 
-    private func caption(ref: String?, running: Bool) -> String {
+    private func caption(ref: String?) -> String {
         var parts: [String] = []
-        if running, let a = session.chat.activity { return a }
         if let ref { parts.append(ref) }
         if showScope, session.role != .member, let p = session.project.flatMap({ model.index.project($0)?.title }) { parts.append(p) }
         parts.append(RelativeTime.short(session.stateSince > session.updated ? session.stateSince : session.updated))
         return parts.joined(separator: " · ")
     }
+}
+
+/// "Working", small and green, in the corner of a session that is working.
+struct WorkingWord: View {
+    var body: some View {
+        Pulsing(duration: 1.1) { pulse in
+            Text("Working")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.green.opacity(pulse ? 1 : 0.55))
+                .fixedSize()
+        }
+        .help("\(Brain.name) is working in this session now")
+    }
+}
+
+/// A session row in a sidebar list: it fills the whole row, the same shape as the selection, so a session that is
+/// working shimmers over the selection colour instead of sitting in a box of its own. The list keeps 6 pt of its own
+/// at the sides, which the shimmer reaches over.
+struct RunningRow: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { if active { RunningShimmer().padding(.horizontal, -6) } }
+            .listRowInsets(EdgeInsets())
+    }
+}
+
+/// Waves of green light that start at the left edge and fade as they run across.
+struct RunningShimmer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let period = 2.6
+
+    var body: some View {
+        content
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private var content: some View {
+        if reduceMotion {
+            base
+        } else {
+            SwiftUI.TimelineView(.animation) { tl in
+                wave(Self.phase(tl.date))
+            }
+        }
+    }
+
+    private static func phase(_ date: Date) -> Double {
+        date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+    }
+
+    private func wave(_ t: Double) -> some View {
+        GeometryReader { g in
+            let band = max(g.size.width * 0.55, 80)
+            ZStack(alignment: .leading) {
+                base
+                LinearGradient(stops: [Gradient.Stop(color: Color.green.opacity(0), location: 0),
+                                       Gradient.Stop(color: Color.green.opacity(0.26), location: 0.5),
+                                       Gradient.Stop(color: Color.green.opacity(0), location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: band)
+                    .offset(x: -band + (g.size.width + band) * t)
+                    .opacity(1 - t * 0.75)
+            }
+        }
+    }
+
+    private var base: some View {
+        LinearGradient(colors: [.green.opacity(0.13), .green.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
+    }
+}
+
+extension View {
+    func runningRow(_ active: Bool) -> some View { modifier(RunningRow(active: active)) }
 }

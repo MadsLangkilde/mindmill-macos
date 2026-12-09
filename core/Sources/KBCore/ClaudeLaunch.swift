@@ -147,6 +147,7 @@ public enum ClaudeModes {
         Format replies as clean Markdown: short paragraphs, `##`/`###` headings for longer answers, lists, tables where they help, fenced code with a language. Keep chatter out; lead with the result.
         AskUserQuestion is not available here. When you need the user to choose, ask one question per message: a bold heading, at most one line of context, then a fenced block whose info string is `choices` (or `choices multi` for several answers) with one option per line, the recommended one first and marked "(Recommended)". Don't add an "Other" option; the user can always type their own answer. Skills that say to use AskUserQuestion mean this here.
         \(askingRule)
+        \(previewRule)
         A message that starts with `/<name>` asks you to run that skill or command with the Skill tool; the rest of the line is its arguments.
         Never commit, push, or create work items or anything else outside this machine without the user's explicit yes in this conversation.
         \(sync)
@@ -186,6 +187,9 @@ public enum ClaudeModes {
 
     /// Every session: the app marks a session as needing the user only when its reply ends with options to click.
     public static let askingRule = "**A question for the user always comes with options.** The app shows a session as needing input only when your reply ends with a `choices` block, so every question for the user gets one, even a yes/no (`Yes (Recommended)` / `No`) or an open one (your best guesses as options; the user can still type). Never end a reply with a question that isn't for the user: a question for a colleague, the PR author or yourself goes in the text as a suggestion (\"worth asking the author where this comes from\"), not as the last line."
+
+    /// Every session: options the user has to see to choose come with something to look at.
+    public static let previewRule = "**Show visual things in the reply.** Whenever the user is to choose between, approve or give an opinion on something they have to see (graphics, buttons, icons, designs, layouts, colours, screens, charts), make each option, or the one thing, viewable first and put it in your reply: a screenshot or image (PNG, JPEG, GIF, WebP, SVG) or a self-contained HTML page (inline CSS; any images beside it, linked relatively), saved under the session's folder or /tmp. Put them in a fenced block whose info string is `previews`, one per line as `Title | /absolute/path`, just before the `choices` block, with the same titles as the options. The app turns it into a slideshow the user can flip through and zoom, here on the Mac, on another Mac and in the phone app, wherever they read this. The user is often on their phone: never ask them to look at something on this Mac's screen, in a simulator or in a file, and never offer to show it on the Mac instead; render it and attach it this way. Don't describe the files' paths in the text."
 
     /// Every Build session: the user answers each question once, in one place.
     public static let oneQuestion = "**Ask each question in one place.** A question you ask the user in this conversation (a choices block) is shown to them here and in the overview session's Waiting on you panel; don't also send it to the overview session as a question. Your report there may mention it as asked (`ASKED: <the question in a line>`), never as `NEEDS:`, and never both."

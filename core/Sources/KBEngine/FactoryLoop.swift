@@ -234,7 +234,17 @@ public final class FactoryLoop {
         guard let f = factory(id), f.rules.problems.isEmpty else { return }
         sessions.startTicking()
         tracker.refreshAll()
+        // Sessions that Stop Now stopped take the factory's messages again.
+        for t in f.run?.activeTasks ?? [] {
+            if let s = sessions.session(t.sessionID), s.held { sessions.release(s) }
+        }
+        let windingDown = f.run?.status == .windingDown
         change(id) { f in
+            if windingDown {
+                f.run?.status = .running
+                f.run?.log("Kept running: it takes new work items again.", kind: .run)
+                return
+            }
             // Starting again carries on the same run: its board, questions and history stay.
             var run = f.run ?? FactoryRun(endsAt: nil)
             if f.run != nil { run.resume(endsAt: f.rules.endDate(from: Date())) } else { run.endsAt = f.rules.endDate(from: Date()) }
@@ -257,8 +267,9 @@ public final class FactoryLoop {
     }
 
     /// Starts nothing new; the sessions working finish the step they're on and push. Sessions a pause stopped
-    /// mid-step are woken to do the same.
+    /// mid-step are woken to do the same. Stopping one that is already finishing up stops it at once (`stopNow`).
     public func stop(_ id: String, reason: String = "You stopped it.") {
+        if factory(id)?.run?.status == .windingDown { return stopNow(id) }
         guard let f = factory(id), let run = f.run, run.status == .running else { return }
         let paused = Set(run.pausedSessions ?? [])
         for t in run.activeTasks {
@@ -278,6 +289,25 @@ public final class FactoryLoop {
             f.run?.pausedSessions = nil
             f.run?.heldSessions = nil
             f.run?.log("Stopping: \(reason) Sessions working finish the step they're on.", kind: .run)
+        }
+    }
+
+    /// Stops at once, without waiting for the steps under way: its sessions stop where they are, and starting it
+    /// again carries on from there.
+    public func stopNow(_ id: String) {
+        guard let run = factory(id)?.run, run.status != .stopped else { return }
+        var stopped = 0
+        for s in taskSessions(run) where s.chat.isBusy || !s.inbox.isEmpty {
+            sessions.stop(s)
+            stopped += 1
+        }
+        change(id) { f in
+            f.run?.status = .stopped
+            f.run?.stopped = Date()
+            f.run?.paused = nil
+            f.run?.pausedSessions = nil
+            f.run?.heldSessions = nil
+            f.run?.log("Stopped at once" + (stopped == 0 ? "." : ": \(ActionText.count(stopped, "session")) stopped where \(stopped == 1 ? "it was" : "they were")."), kind: .run)
         }
     }
 
@@ -386,6 +416,8 @@ public final class FactoryLoop {
             out.openPRs[item] = tracker.pullRequests?.prs.filter { $0.workItems.contains(item) }.map(\.id) ?? []
         }
         tracker.refreshBacklog(force: true)
+        // More work for a factory that was finishing up: it keeps running to take it.
+        if factory(id)?.run?.status == .windingDown { start(id) }
         lastTick = .distantPast
         return out
     }

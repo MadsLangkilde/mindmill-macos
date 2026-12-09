@@ -303,7 +303,7 @@ public struct LocalTracker: Equatable, Sendable {
         default: stage = .inProgress
         }
         return MyWork.Item(id: item.id, type: item.kind == .bug ? "bug" : "pbi", title: item.title, state: item.state,
-                           sprint: item.sprint, project: scope, url: "", stage: stage, prs: [])
+                           sprint: item.sprint, project: scope, url: "", stage: stage, prs: [], tags: item.tags.isEmpty ? nil : item.tags)
     }
 
     /// The text an implementing session gets: the item with its description, acceptance criteria and tasks.

@@ -58,6 +58,7 @@ struct ContentView: View {
         }
         .animation(.easeOut(duration: 0.2), value: model.notice)
         .themedWindow()
+        .modifier(RestoreAlert())
         .toolbar {
             // sharedBackgroundVisibility is in the macOS 26 SDK, which comes with Swift 6.2.
             #if compiler(>=6.2)
@@ -518,13 +519,6 @@ struct ContentColumn: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 NewEntryMenu()
-                Button {
-                    model.openAsk()
-                } label: {
-                    Label("Ask", systemImage: "questionmark.bubble")
-                }
-                .disabled(model.project == nil)
-                .help("Ask about \(model.project?.title ?? "the project") (⌘K)")
                 Button {
                     model.newSession()
                 } label: {

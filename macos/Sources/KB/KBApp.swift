@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.goalChats.values.forEach { $0.stop() }
         model?.askConversations.values.forEach { $0.chat.stop() }
         model?.testing.stopServers()
+        model?.engine.sessions.forgetIncognito()
         model?.relaunchIfAsked()
     }
 
@@ -149,6 +150,24 @@ struct KBApp: App {
             WebCaptureView(requestID: id ?? "")
                 .environment(model)
                 .frame(minWidth: 700, minHeight: 500)
+        }
+        .defaultSize(width: 1100, height: 820)
+        .commandsRemoved()
+
+        WindowGroup("Session", id: "session", for: String.self) { $id in
+            SessionWindow(id: id ?? "")
+                .modifier(ThemedWindow())
+                .linkChoices()
+                .environment(model)
+                .frame(minWidth: 360, minHeight: 360)
+        }
+        .defaultSize(width: 760, height: 820)
+        .commandsRemoved()
+
+        WindowGroup("Options", id: "previews", for: String.self) { $value in
+            ChoicePreviewsWindow(value: value ?? "")
+                .environment(model)
+                .frame(minWidth: 420, minHeight: 360)
         }
         .defaultSize(width: 1100, height: 820)
         .commandsRemoved()

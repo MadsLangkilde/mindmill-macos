@@ -89,7 +89,7 @@ struct BuildView: View {
                         if let id = model.selectedMindmill { RemoteMyWorkPanel(id: id) } else { MyWorkView() }
                     }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .floatingPanel()
+                        .sidePanel()
                         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { shownMyWorkWidth = $0 }
                 }
             } else {
@@ -116,12 +116,25 @@ struct BuildView: View {
     /// Every Build screen sits on the session colour, which also shows behind the floating sidebar, so no screen
     /// (the overview while it loads, a factory, Test, a PR) leaves a seam against it.
     private var detail: some View {
-        detailContent
+        panes
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(hex: theme.contentBackground) ?? Color(nsColor: .textBackgroundColor))
+            .onChange(of: model.buildSelection) { _, new in
+                model.buildLayout.picked(new) { model.openSessionWindow($0) }
+            }
+            .onAppear {
+                model.engine.sessions.loadIfNeeded()
+                model.buildLayout.prune { item in
+                    item == AppModel.testTag || item == AppModel.readyTag || item.hasPrefix(AppModel.factoryTag)
+                        || item.hasPrefix("pr:") || model.session(item) != nil
+                }
+                let pick = model.buildLayout.appeared(selection: model.buildSelection) { model.openSessionWindow($0) }
+                if pick != model.buildSelection { model.buildSelection = pick }
+            }
     }
 
-    @ViewBuilder private var detailContent: some View {
+    /// The panes; another Mindmill shows only its own screen.
+    @ViewBuilder private var panes: some View {
         if let id = model.selectedMindmill {
             if let s = model.remoteSessionSelection, let m = model.links.mindmills[id] {
                 RemoteSessionView(mindmill: m, sessionID: s).id(id + "/" + s)
@@ -130,15 +143,30 @@ struct BuildView: View {
             } else {
                 RemoteMindmillView(id: id).id(id)
             }
-        } else if model.buildSelection == AppModel.testTag {
+        } else {
+            PaneGrid(layout: model.buildLayout, activated: { model.buildSelection = $0 }) { pane in
+                BuildPaneContent(item: pane.item)
+            }
+        }
+    }
+}
+
+/// What a Build pane shows: a session, a factory, Test, Ready to Start, a pull request, or the overview.
+struct BuildPaneContent: View {
+    @Environment(AppModel.self) private var model
+    let item: String?
+
+    var body: some View {
+        if item == AppModel.testTag {
             TestView()
-        } else if model.buildSelection == AppModel.readyTag {
+        } else if item == AppModel.readyTag {
             ReadyToStartView()
-        } else if model.buildSelection?.hasPrefix(AppModel.factoryTag) == true {
-            FactoryView(factoryID: model.selectedFactoryID)
-        } else if let raw = model.buildSelection, raw.hasPrefix("pr:"), let id = Int(raw.dropFirst(3)) {
+        } else if let item, item.hasPrefix(AppModel.factoryTag) {
+            let id = String(item.dropFirst(AppModel.factoryTag.count))
+            FactoryView(factoryID: id.isEmpty ? nil : id).id(item)
+        } else if let raw = item, raw.hasPrefix("pr:"), let id = Int(raw.dropFirst(3)) {
             PullRequestDetailView(id: id, inBuild: true).id(id)
-        } else if let s = model.session(model.buildSelection), s.role != .overseer {
+        } else if let s = model.session(item), s.role != .overseer {
             SessionView(session: s).id(s.id)
         } else {
             OverviewSessionView()
@@ -184,7 +212,7 @@ private struct PanelDivider: View {
     @State private var start: Double?
 
     var body: some View {
-        // My Work floats in its own rounded panel, so the gap beside it is the handle: nothing to draw.
+        // My Work's own edge is the line; this is only the handle beside it.
         Color.clear
             .frame(width: 4)
             .overlay(Color.clear.frame(width: 10).contentShape(Rectangle()))
@@ -208,15 +236,12 @@ struct BuildSidebar: View {
     @AppStorage("buildCollapsedLeads") private var collapsedRaw = ""
     private static let overviewTag = "overview"
 
-    /// The row picked last and when, so a click on a lead can tell picking it from clicking it again.
-    @State private var picked: (id: String, at: Date)?
-
     private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
 
-    /// A click on a lead's row: picking it unfolds it; clicking it again once picked folds or unfolds it.
-    private func leadClicked(_ id: String) {
-        let justPicked = picked.map { $0.id == id && Date().timeIntervalSince($0.at) < 0.8 } ?? false
-        if !justPicked || collapsed.contains(id) { toggle(id) }
+    /// Picking a folded lead unfolds it. Done here rather than with a tap on the row, which on the Mac can keep the
+    /// list from taking the click.
+    private func picked(_ id: String) {
+        if collapsed.contains(id), model.session(id)?.role == .lead { toggle(id) }
     }
 
     private func toggle(_ id: String) {
@@ -266,12 +291,11 @@ struct BuildSidebar: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded { if !members.isEmpty { leadClicked(s.id) } })
         }
+        .runningRow(model.isWorking(s))
         .tag(s.id).crewContextMenu(s)
         ForEach(members.filter { !folded || $0.crewState.needsUser }) { m in
-            CrewSessionRow(session: m, showScope: false).padding(.leading, 30).tag(m.id).crewContextMenu(m)
+            CrewSessionRow(session: m, showScope: false).padding(.leading, 30).runningRow(model.isWorking(m)).tag(m.id).crewContextMenu(m)
         }
     }
 
@@ -289,11 +313,17 @@ struct BuildSidebar: View {
         let visible = model.index.visibleScopes(model.projectID)
         let inScope: (String?) -> Bool = { s in visible.map { v in s.map(v.contains) ?? false } ?? true }
         let factories = model.factories.filter { f in visible.map { !$0.isDisjoint(with: f.rules.scopes) } ?? true }
+        let listedFactories = Set(factories.map(\.id))
+        let all = model.topLevelBuildSessions
+        let top = all.filter { inScope($0.project) && !(FactoryLoop.factoryID(about: $0.about).map(listedFactories.contains) ?? false) }
+        let archived = model.archivedBuildSessions.filter { inScope($0.project) }
+        let rows = rowIDs(factories: factories, top: top, archived: archived)
         return VStack(spacing: 0) {
             ListSearchField(key: .buildSessions, prompt: "Search sessions")
             List(selection: Binding(get: { model.buildSelection ?? Self.overviewTag },
                                     set: { new in
-                                        picked = (new, Date())
+                                        guard model.clickedSession(new) else { return }
+                                        picked(new)
                                         model.buildSelection = new == Self.overviewTag ? nil : new
                                     })) {
                 overviewRow.tag(Self.overviewTag)
@@ -306,6 +336,9 @@ struct BuildSidebar: View {
                     Section {
                         ForEach(factories) { f in
                             FactoryListRow(factory: f).tag(AppModel.factoryTag + f.id)
+                            ForEach(model.engine.factories.sessions(about: f.id)) { s in
+                                CrewSessionRow(session: s, showScope: false).padding(.leading, 18).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
+                            }
                         }
                     } header: {
                         HStack {
@@ -325,7 +358,7 @@ struct BuildSidebar: View {
                     }
                     ForEach(ScopeSections.split(found, order: model.index.projects.map(\.id)) { $0.project }, id: \.scope) { section in
                         Section {
-                            ForEach(section.items) { s in CrewSessionRow(session: s, showScope: false).tag(s.id).crewContextMenu(s) }
+                            ForEach(section.items) { s in CrewSessionRow(session: s, showScope: false).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s) }
                         } header: {
                             ScopeSectionHeader(scope: section.scope, sessions: section.items, found: true)
                         }
@@ -338,8 +371,6 @@ struct BuildSidebar: View {
                         }
                     }
                 } else {
-                    let all = model.topLevelBuildSessions
-                    let top = all.filter { inScope($0.project) }
                     if top.isEmpty {
                         Section("Sessions") {
                             if all.isEmpty {
@@ -366,18 +397,17 @@ struct BuildSidebar: View {
                     if !questions.isEmpty {
                         FoldableSection(isExpanded: $showQuestions) {
                             ForEach(questions) { s in
-                                CrewSessionRow(session: s).tag(s.id).crewContextMenu(s)
+                                CrewSessionRow(session: s).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
                             }
                         } header: {
                             Text("Questions · \(questions.count)")
                                 .help("Sessions started with Ask Mindmill or a question, apart from the work")
                         }
                     }
-                    let archived = model.archivedBuildSessions.filter { inScope($0.project) }
                     if !archived.isEmpty {
                         FoldableSection(isExpanded: $showArchived) {
                             ForEach(archived) { s in
-                                CrewSessionRow(session: s).tag(s.id).crewContextMenu(s)
+                                CrewSessionRow(session: s).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
                             }
                         } header: {
                             Text("Archived · \(archived.count)")
@@ -386,6 +416,7 @@ struct BuildSidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .animation(.smooth(duration: 0.35), value: rows)
             .onAppear {
                 model.refreshPullRequests()
                 model.refreshMyWork()
@@ -414,6 +445,22 @@ struct BuildSidebar: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
+    }
+
+    /// Every row in order, so the list can animate rows coming and going.
+    private func rowIDs(factories: [Factory], top: [WorkSession], archived: [WorkSession]) -> [String] {
+        var ids: [String] = []
+        for f in factories {
+            ids.append(f.id)
+            ids += model.engine.factories.sessions(about: f.id).map(\.id)
+        }
+        for s in top {
+            ids.append(s.id)
+            ids += model.members(of: s).map(\.id)
+        }
+        ids.append("#archived")
+        ids += archived.map(\.id)
+        return ids
     }
 
     private var overviewRow: some View {
@@ -514,6 +561,7 @@ struct CrewSessionRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             SessionTitleBlock(session: session, bold: session.role == .lead, showScope: showScope)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if session.role != .member, let pr = model.readyPRs(session).first?.pr {
                 Spacer(minLength: 0)
                 Button("Complete") { model.completePRRequest = CompletePRRequest(id: pr.id) }
@@ -523,7 +571,6 @@ struct CrewSessionRow: View {
                     .help("!\(pr.id) is ready: merge it")
             }
         }
-        .padding(.vertical, 3)
     }
 }
 
@@ -542,8 +589,15 @@ struct CrewContextMenu: ViewModifier {
     let session: WorkSession
 
     func body(content: Content) -> some View {
-        content.contextMenu {
+        content
+            .itemProvider { NSItemProvider.session(session.id) }
+            .contextMenu {
             Button("Open") { model.buildSelection = session.id }
+            if session.role != .overseer {
+                Button("Open Beside") { model.buildLayout.drop(session.id, on: model.buildLayout.active, .trailing) }
+                Button("Open Below") { model.buildLayout.drop(session.id, on: model.buildLayout.active, .bottom) }
+                Button("Open in New Window") { model.openSessionWindow(session.id) }
+            }
             if session.role == .lead {
                 Button("Add a Session Under It…") { model.newLeadRequest = NewLeadRequest(parent: session.id) }
             }
@@ -661,6 +715,13 @@ struct NewLeadSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(parent.map { "Add a Session Under “\($0.title)”" } ?? "New Session").font(.title3.weight(.semibold))
             if parent == nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(isOn: $request.incognito) { Label("Incognito", systemImage: "eye.slash") }
+                    Text("Never saved, nothing from it goes into the knowledge base, and it's gone when you close Mindmill.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if parent == nil {
                 AdaptiveCardLayout(spacing: 10, stackedSpacing: 6, minInfoWidth: 220) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Just start").fontWeight(.medium)
@@ -669,7 +730,7 @@ struct NewLeadSheet: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
-                        model.quickStartSession(project: request.project)
+                        model.quickStartSession(project: request.project, incognito: request.incognito)
                         dismiss()
                     } label: { Label("Quick Start", systemImage: "bolt.fill") }
                         .buttonStyle(.borderedProminent)
@@ -754,39 +815,19 @@ struct NewLeadSheet: View {
     }
 }
 
-/// A panel that floats like the sidebar: rounded, inset from the window's edges, and reaching up under the toolbar so
-/// the toolbar's buttons above it sit inside it. Quieter than the sidebar: glass with no tint, or a faint fill.
-private struct FloatingPanel: ViewModifier {
-    static let radius: CGFloat = 14
-
+/// My Work beside the session: a quiet area of its own, a shade off the session's colour and unlike the sidebar's
+/// glass, reaching from the window's top to its bottom, with a hairline where it meets the session.
+private struct SidePanel: ViewModifier {
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         content
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Self.radius, bottomTrailingRadius: Self.radius, style: .continuous))
-            .background(alignment: .top) {
-                backdrop(shape)
-                    .overlay(shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5))
-                    .ignoresSafeArea(.container, edges: .top)
-                    .padding(.top, 8)
+            .background {
+                Color.primary.opacity(0.035)
+                    .overlay(alignment: .leading) { Color(nsColor: .separatorColor).frame(width: 0.5) }
+                    .ignoresSafeArea(.container, edges: [.top, .bottom])
             }
-            .padding(.trailing, 8)
-            .padding(.bottom, 8)
-    }
-
-    @ViewBuilder
-    private func backdrop(_ shape: RoundedRectangle) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            Color.clear.glassEffect(.regular, in: shape)
-        } else {
-            shape.fill(.regularMaterial)
-        }
-        #else
-        shape.fill(.regularMaterial)
-        #endif
     }
 }
 
 extension View {
-    fileprivate func floatingPanel() -> some View { modifier(FloatingPanel()) }
+    fileprivate func sidePanel() -> some View { modifier(SidePanel()) }
 }

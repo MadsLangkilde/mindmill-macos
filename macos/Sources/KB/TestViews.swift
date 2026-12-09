@@ -528,6 +528,9 @@ private struct DeliverWhenRow: View {
             .labelsHidden()
             .fixedSize()
         }
+        Toggle("Build the latest main", isOn: Binding(get: { model.testing.store[scope].latestMain },
+                                                     set: { v in model.testing.edit(scope) { $0.latestMain = v } }))
+            .help("A build no session asked for fetches the latest commit of the main branch and builds it in a copy of its own; your folder, its branch and uncommitted work stay as they are. Off: builds the folder as it is.")
         Toggle("Ask about testing in this project's sessions", isOn: Binding(get: { !model.testing.store[scope].dontAsk },
                                                                             set: { v in model.testing.edit(scope) { $0.dontAsk = !v } }))
     }
@@ -688,6 +691,9 @@ private struct DeliveryRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if let heading { Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
                     Text("\(d.title) · \(d.label())").font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if let version = d.versionLabel {
+                        Text(version).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     if d.state == .building, heading == nil {
                         Text(model.testing.working[d.target] ?? "Building…").font(.caption).foregroundStyle(.secondary)
                     }
@@ -720,6 +726,11 @@ private struct DeliveryRow: View {
                 if d.state != .building, model.testing.log(d.id) != nil {
                     Button(log == nil ? "Show Log" : "Hide Log") { log = log == nil ? model.testing.log(d.id) : nil }
                         .buttonStyle(.borderless)
+                }
+                if d.state != .building {
+                    Button("Remove", role: .destructive) { model.engine.tests.remove(d.id) }
+                        .buttonStyle(.borderless)
+                        .help("Remove this build and its files from the list, here and on the phones")
                 }
             }
             .controlSize(.small)
@@ -906,19 +917,20 @@ struct TestHeaderButton: View {
     }
 }
 
-/// Which version a test builds: this Mac's own copy of the project, or the version a session is working on.
+/// Which version a test builds: the latest main (or this Mac's own copy of the project), or the version a session
+/// is working on.
 struct BuildFromRow: View {
     @Environment(AppModel.self) private var model
     let scope: String
     @State private var sessions: [(id: String, title: String, branch: String?)] = []
-    @State private var local: String?
+    @State private var own: String?
     @State private var loading = false
 
     var body: some View {
         AdaptiveCardLayout(spacing: 10, stackedSpacing: 6, minInfoWidth: 200) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Build from").font(.callout.weight(.medium))
-                Text("Build the project's own copy, or the version a Build session works on in a copy of its own.")
+                Text("Build the latest main, or the version a Build session works on in a copy of its own.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -926,7 +938,7 @@ struct BuildFromRow: View {
                 if loading { ProgressView().controlSize(.small) }
                 Picker("Build from", selection: Binding(get: { model.testBuildFrom[scope] ?? "" },
                                                         set: { model.testBuildFrom[scope] = $0.isEmpty ? nil : $0 })) {
-                    Text(Self.ownCopy + (local.map { " (\(Self.short($0, 30)))" } ?? "")).tag("")
+                    Text(Self.short(own ?? Self.ownCopy, 40)).tag("")
                     ForEach(sessions, id: \.id) { s in
                         Text("“\(Self.short(SessionTitle.split(s.title).text, 40))”" + (s.branch.map { " (\(Self.short(Self.lastPart($0), 24)))" } ?? ""))
                             .tag(s.id)
@@ -939,13 +951,13 @@ struct BuildFromRow: View {
         }
         .padding(12)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .task(id: scope) { await load() }
+        .task(id: "\(scope)/\(model.testing.store[scope].latestMain)") { await load() }
     }
 
     /// The full title and branch of what's picked, since the menu shortens them.
     private var choiceHelp: String {
         guard let id = model.testBuildFrom[scope], let s = sessions.first(where: { $0.id == id }) else {
-            return Self.ownCopy + (local.map { ", on \($0)" } ?? "")
+            return own ?? Self.ownCopy
         }
         return "“\(SessionTitle.split(s.title).text)”" + (s.branch.map { ", on \($0)" } ?? "")
     }
@@ -963,7 +975,7 @@ struct BuildFromRow: View {
 
     private func load() async {
         loading = true
-        local = await model.engine.tests.localBranch(scope)
+        own = await model.engine.tests.ownSource(scope).title
         sessions = await model.engine.tests.sessionsWithCopies(scope).map { ($0.session.id, $0.session.title, $0.branch) }
         if let picked = model.testBuildFrom[scope], !sessions.contains(where: { $0.id == picked }),
            model.session(picked) == nil {

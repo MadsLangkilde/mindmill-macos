@@ -34,8 +34,12 @@ public struct MyWork: Codable, Equatable, Sendable {
         public var url: String
         public var stage: Stage
         public var prs: [PR]
+        /// The item's tags, when the tracker gave them.
+        public var tags: [String]? = nil
 
         public var isBug: Bool { type == "bug" }
+        /// Implemented, or investigated as a spike is.
+        public var start: WorkStart { WorkStart.of(type: type, title: title, tags: tags ?? []) }
         /// "Sprint 25" from "Product\2026\Sprint 25".
         public var sprintName: String { sprint.split(separator: "\\").last.map(String.init) ?? sprint }
         /// The key a Build session working on it carries in `about`.

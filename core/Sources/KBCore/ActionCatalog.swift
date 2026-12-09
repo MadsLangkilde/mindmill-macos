@@ -170,6 +170,10 @@ public enum ActionCatalog {
             ActionSpec("note.add", "Write a note down: a thought that doesn't belong anywhere yet.", risk: .write, params: [
                 ActionParam("text", "What to note", required: true), ActionParam("title", "A short title"), scope,
             ]),
+            ActionSpec("notes.list", "The user's open notes, newest first.", params: [scope]),
+            ActionSpec("note.append", "Add to a note the user already has.", risk: .write, params: [
+                entryID, ActionParam("text", "What to add", required: true),
+            ]),
             ActionSpec("note.discuss", "Talk a note through in its session: it sums it up, checks with the user and suggests where things belong.", risk: .write, params: [
                 entryID, ActionParam("spoken", .boolean, "The user talks out loud"),
             ]),
@@ -195,6 +199,23 @@ public enum ActionCatalog {
             ActionSpec("reference.from_mail", "Find a mail or Teams chat and save it to References.", risk: .write, params: [
                 ActionParam("look_for", "What to look for", required: true),
                 ActionParam("kind", "email or teams", choices: ["email", "teams"]), ActionParam("note", "Why it matters"), scope,
+            ]),
+        ]),
+        ActionArea("Tasks", [
+            ActionSpec("tasks.list", "Tasks (and other items) in Mindmill's own tracker of a project, open ones unless asked.", params: [
+                scope, ActionParam("kind", "task (default), pbi, bug, feature or all", choices: ["task", "pbi", "bug", "feature", "all"]),
+                ActionParam("done", .boolean, "Also the done and removed ones"),
+            ]),
+            ActionSpec("task.create", "Add a task (or a PBI, bug or feature) to Mindmill's own tracker of a project.", risk: .write, params: [
+                ActionParam("title", "A short title", required: true), scope,
+                ActionParam("kind", "task (default), pbi, bug or feature", choices: ["task", "pbi", "bug", "feature"]),
+                ActionParam("description", "More about it"),
+                ActionParam("parent", .integer, "The PBI or bug a task belongs to, or the feature a PBI or bug belongs to"),
+            ]),
+            ActionSpec("task.update", "Change a task in Mindmill's own tracker: its state, title or description.", risk: .write, params: [
+                ActionParam("id", .integer, "The item's number", required: true), scope,
+                ActionParam("state", "To Do, In Progress, Done or Removed for a task; New, Approved, Committed, Done or Removed otherwise"),
+                ActionParam("title", "A new title"), ActionParam("description", "A new description"),
             ]),
         ]),
         ActionArea("Reminders and Goals", [
@@ -467,7 +488,7 @@ public enum ActionCatalog {
             ActionSpec("test.check", "Check this Mac's tools and the project's compatibility for testing again.", risk: .write, params: [scope]),
             ActionSpec("test.deliver", "Build a test target and deliver it: to the phone, a preview, a link.", risk: .write, params: [
                 ActionParam("target", "The target's id from test.status", required: true), scope,
-                ActionParam("session", "The Build session whose work it is, so the delivery and its review card name it"),
+                ActionParam("session", "The Build session whose work it is, so the delivery names it"),
             ]),
             ActionSpec("test.fix", "Have a session fix a test build that failed or wouldn't install; when it's done, the build is made and delivered again.",
                        risk: .write, params: [
@@ -533,6 +554,7 @@ public enum ActionCatalog {
     public static let voiceCore: Set<String> = [
         "overview", "projects.list", "app.show", "knowledge.search", "entry.read", "facts.proposed", "fact.approve", "fact.decline",
         "followups.list", "followup.create", "followup.update", "reminders.list", "reminder.create", "today.plan",
+        "tasks.list", "task.create", "task.update", "notes.list", "note.add", "note.append",
         "meetings.list", "calendar.upcoming", "meeting.mac.start", "meeting.mac.note", "meeting.mac.stop", "meeting.mac.status",
         "backlog.list", "workitem.get", "workitem.create", "workitem.update", "prs.list", "pr.approve",
         "factories.status", "factory.board", "factory.start", "factory.pause", "factory.resume", "factory.stop", "factory.answer",

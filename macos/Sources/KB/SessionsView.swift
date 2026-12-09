@@ -9,13 +9,15 @@ struct SessionsWindow: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            List(selection: $model.selectedSessionID) {
+            List(selection: Binding(get: { model.selectedSessionID },
+                                    set: { if model.clickedSession($0) { model.selectedSessionID = $0 } })) {
                 let groups = model.planGroups(scope: nil)
                 if groups.sections.isEmpty && groups.older.isEmpty {
                     ListEmptyState(title: "No sessions yet", systemImage: "bubble.left.and.text.bubble.right")
                 }
                 PlanSessionSections(groups: groups, inSessionsWindow: true)
             }
+            .animation(.smooth(duration: 0.35), value: model.planGroups(scope: nil).rows)
             .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
             .toolbar {
                 ToolbarItem {
@@ -35,6 +37,7 @@ struct SessionsWindow: View {
             }
         }
         .frame(minWidth: 760, minHeight: 520)
+        .modifier(RestoreAlert())
         .navigationTitle(model.selectedSession?.title ?? "\(Brain.name)")
         .onAppear {
             model.loadSessionsIfNeeded()
@@ -88,6 +91,8 @@ struct SessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.kbTheme) private var theme
     @Bindable var session: WorkSession
+    /// Under an item: no header of its own; the panel around it has one.
+    var compact = false
     @FocusState private var inputFocused: Bool
     @State private var multiPicked: Set<String> = []
     @State private var suggestionIndex = 0
@@ -129,8 +134,10 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            if !compact {
+                header
+                Divider()
+            }
             KeepSessionBar(session: session)
             if finding { findBar }
             if session.space == .build { workBanner }
@@ -157,6 +164,7 @@ struct SessionView: View {
             if session.space == .build, session.researchAskShown { ResearchAsk(session: session) }
             if session.space == .build, session.testAskShown { TestAskCard(session: session) }
             if let s = session.subject { subjectChip(s) }
+            if let ask = session.overviewAsk { OverviewAskCard(session: session, ask: ask) }
             if session.role != .overseer {
                 // Cut to a height without a scroll, the cards below the first few could not be reached.
                 FittingScroll(maxHeight: 260, minHeight: 60) {
@@ -268,6 +276,7 @@ struct SessionView: View {
         if session.space == .build {
             let badges = model.badges(session)
             if session.role != .overseer {
+                if model.isWorking(session) { WorkingWord() }
                 SessionBadgePills(session: session, badges: badges)
             } else if let activity = badges.activity, activity.needsUser || activity == .running {
                 StatusPill(status: activity)
@@ -578,7 +587,8 @@ struct SessionView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             case .assistant:
-                MarkdownDocument(text: item.text, choices: choicesHandler(for: item), answered: group.picks)
+                MarkdownDocument(text: item.text, choices: choicesHandler(for: item), answered: group.picks,
+                                 previews: model.previewOpener(session, item))
             case .error:
                 VStack(alignment: .leading, spacing: 6) {
                     Label(item.text, systemImage: "exclamationmark.triangle.fill")
@@ -844,6 +854,10 @@ struct SessionView: View {
             session.input = ""
             startStrategy = nil
             model.start(task, with: st, in: session, attachments: files)
+        } else if session.overviewAsk != nil, files.isEmpty {
+            let text = session.input
+            session.input = ""
+            model.engine.sessions.answerOverviewAsk(session, text)
         } else {
             let text = session.input
             model.send(text, in: session, attachments: files)
@@ -1227,4 +1241,34 @@ struct SessionBriefHeader: View {
 extension ClaudeChat.Item {
     /// The user's own message, shown on the right; anything someone else sent goes on the left.
     var isTheUsers: Bool { role == .user && sender == nil }
+}
+
+/// A question the session sent the overview session for the user: answered here, or there; either settles both.
+struct OverviewAskCard: View {
+    @Environment(AppModel.self) private var model
+    let session: WorkSession
+    let ask: OverviewAsk
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Asked you through the overview session", systemImage: "binoculars")
+                .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            Text(ask.question).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !ask.options.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(ask.options, id: \.self) { option in
+                        Button(option) { model.engine.sessions.answerOverviewAsk(session, option) }
+                            .fixedSize()
+                    }
+                }
+            }
+            Text("Or write your answer below. Answering here or in the overview session settles it in both.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
 }

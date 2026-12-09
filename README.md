@@ -103,7 +103,7 @@ uses it to fill gaps. Audio is never stored. **Read Along With a Window or Scree
 slides) or a whole screen, and ⋯ → **Choose an Area…** narrows it to a part you drag out; Mindmill reads its text on
 your Mac when it changes and adds what is new to the transcript as "Screen". **Show Claude This** sends Claude
 one picture of it (the area, when one is chosen), deleted after it is read; **Show Claude Each New Slide** does
-that by itself when it changes a lot, at most once every 45 seconds (on by default). A red dot and a status line show that it is following, when it last found new text, and when Claude last saw a slide. **Materials** (in prep and live) takes files and links for the meeting: Mindmill keeps a copy of each file with the meeting, Claude reads each one, notes in a line what matters, and uses them during the meeting and in the summary; a page that needs a sign-in can be shared through Mindmill's browser. While Claude writes the summary after **Done**, the meeting shows as **Summarising** everywhere until the review is ready. Tell the attendees before you start. Meetings that aren't in the calendar: **New Meeting**.
+that by itself when it changes a lot, at most once every 45 seconds (on by default). A red dot and a status line show that it is following, when it last found new text, and when Claude last saw a slide. **Materials** (in prep and live) takes files and links for the meeting: Mindmill keeps a copy of each file with the meeting, Claude reads each one, notes in a line what matters, and uses them during the meeting and in the summary; a page that needs a sign-in can be shared through Mindmill's browser. While Claude writes the summary after **Done**, the meeting shows as **Summarising** everywhere until the review is ready. Tell the attendees before you start. Meetings that aren't in the calendar: **New Meeting**. **Meetings → Notes** lists what was written in meetings, newest first: filter by kind (stand-up, refinement, planning, retrospective, review, alignment, 1:1, other) and by a day or period from **Dates**, which folds out a calendar. **Edit** on a meeting edits its notes and summary in two boxes; **Edit Whole File** edits all of it.
 
 **Reminders** (⌥⌘R) are personal to-dos with a due date (Today, Tomorrow, In a week, or a date). The morning
 routine and the envelope button scan new email and *suggest* reminders, which you Add or Dismiss ("Never from
@@ -511,7 +511,7 @@ in a session's prompt dictates into it instead.
 
 **The phone apps** (Mindmill for Android and iOS, separate projects) connect to this Mac over the local network or Tailscale once paired in Settings →
 Remote. It has the backlog, facts, follow-ups, meetings (with the phone listening to the room and sharing its
-screen), sessions, factories, voice, and test builds and review cards from Build. Each build of an app is
+screen), sessions, factories, voice, and test builds from Build (the latest main unless a session's version is picked). Each build of an app is
 numbered, with when it was made ("Build 12 · today 14:32"), so builds can be told apart. The protocol is in
 [docs/remote-api.md](docs/remote-api.md).
 

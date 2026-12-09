@@ -63,14 +63,20 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var keeping: SessionKeeping?
     /// Started with Ask Mindmill or a question: listed under Questions, apart from the work sessions.
     public var ask: Bool?
+    /// When it was archived, for cleaning the archive up; nil for sessions archived before this was kept.
+    public var archivedAt: Date?
+    /// Belongs to the item it is about (a follow-up, an idea…) and shows only there, not with the Plan sessions.
+    public var attached: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
                 messages: [Message] = [], role: SessionRole = .solo, parentID: String? = nil, strategy: String? = nil,
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
-                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil) {
+                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil, archivedAt: Date? = nil, attached: Bool? = nil) {
         self.keeping = keeping
+        self.archivedAt = archivedAt
+        self.attached = attached
         self.limitStopped = limitStopped
         self.ask = ask
         self.brief = brief
@@ -99,7 +105,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
         case prOutcome
-        case limitStopped, keeping, ask
+        case limitStopped, keeping, ask, archivedAt, attached
     }
 
     public init(from decoder: Decoder) throws {
@@ -128,6 +134,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         prOutcome = (try? c.decodeIfPresent(PROutcome.self, forKey: .prOutcome)) ?? nil
         keeping = try? c.decodeIfPresent(SessionKeeping.self, forKey: .keeping)
         ask = try c.decodeIfPresent(Bool.self, forKey: .ask)
+        archivedAt = try c.decodeIfPresent(Date.self, forKey: .archivedAt)
+        attached = try c.decodeIfPresent(Bool.self, forKey: .attached)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.
@@ -146,17 +154,22 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// Whether a session the user started is kept. It starts undecided, and the user saves it or goes incognito: an
-/// incognito session is never written to disk, nothing from it goes into the knowledge base, and archiving deletes it.
+/// Whether a session the user started is kept. Until something is written in it, it is undecided: nothing is saved,
+/// leaving it empty drops it, and the user may turn incognito on or off. The first message saves it, unless it is
+/// incognito: never written to disk, nothing from it goes into the knowledge base, and gone when Mindmill closes
+/// (archiving deletes it sooner).
 public enum SessionKeeping: String, Codable, Sendable, CaseIterable {
     case undecided, saved, incognito
 
-    /// Sessions the user starts and sees get the choice; the overview, crew members, the assistant and sessions
-    /// Mindmill starts in the background (factories) don't.
+    /// Sessions the user starts and sees start undecided; the overview, crew members, the assistant and sessions
+    /// Mindmill starts in the background (factories) are saved from the start.
     public static func initial(role: SessionRole, parentID: String?, shown: Bool, about: String?) -> SessionKeeping? {
         guard shown, parentID == nil, role == .solo || role == .lead, about != SessionRecord.assistantAbout else { return nil }
         return .undecided
     }
+
+    /// What a message sent in the session makes of the choice: an undecided session is saved by it.
+    public static func afterMessage(_ k: SessionKeeping?) -> SessionKeeping? { k == .undecided ? .saved : k }
 
     /// Whether a session with this choice is written to the session store.
     public static func persisted(_ k: SessionKeeping?) -> Bool { k != .incognito }
@@ -165,6 +178,63 @@ public enum SessionKeeping: String, Codable, Sendable, CaseIterable {
     public static let incognitoNote = "This conversation is now incognito: don't write anything from it to the knowledge base, notes, facts, memory or any other file meant to keep it, unless I ask you to in this conversation."
     /// Put in front of the next message once the user saves it after going incognito.
     public static let savedNote = "This conversation isn't incognito any more: you may keep things from it as usual."
+}
+
+/// How long archived sessions stay before they are deleted, as the user set it.
+public enum ArchiveCleanup {
+    public static let key = "archivedSessionDays"
+    public static let defaultDays = 30
+    /// The choices in Settings; 0 keeps them until the user deletes them.
+    public static let choices = [7, 14, 30, 60, 90, 0]
+
+    public static func days(_ defaults: UserDefaults) -> Int {
+        (defaults.object(forKey: key) as? Int).map { max(0, $0) } ?? defaultDays
+    }
+
+    /// Archived since `since` and kept for `days` (0: for ever): whether its time is up.
+    public static func expired(since: Date, days: Int, now: Date = Date()) -> Bool {
+        days > 0 && now.timeIntervalSince(since) > Double(days) * 86_400
+    }
+
+    public static func title(_ days: Int) -> String {
+        switch days {
+        case 0: return "Never"
+        case 7: return "After a week"
+        case 14: return "After two weeks"
+        case 30: return "After a month"
+        case 60: return "After two months"
+        case 90: return "After three months"
+        default: return "After \(days) days"
+        }
+    }
+}
+
+/// Bringing an archived session back: Claude Code goes on with the conversation it kept, or, once that is gone (it
+/// deletes old ones), a new conversation starts from the messages Mindmill kept. With neither, it is gone for good.
+public enum SessionRestore: Equatable, Sendable {
+    case resume, reseed, gone
+
+    public static func of(hasTranscript: Bool, claudeSessionID: String?, messages: Int) -> SessionRestore {
+        if claudeSessionID == nil { return messages > 0 ? .reseed : .gone }
+        if hasTranscript { return .resume }
+        return messages > 0 ? .reseed : .gone
+    }
+
+    /// The conversation so far, put in front of the next message of a session that starts over: the latest
+    /// messages, each cut to a length, newest kept when there are too many.
+    public static func recap(_ messages: [(role: String, text: String)], limit: Int = 12_000) -> String {
+        var lines: [String] = []
+        var used = 0
+        for m in messages.reversed() where m.role == "user" || m.role == "assistant" {
+            let text = m.text.count > 2_000 ? String(m.text.prefix(1_997)) + "…" : m.text
+            let line = (m.role == "user" ? "**Me:** " : "**You:** ") + text
+            if used + line.count > limit { break }
+            lines.append(line)
+            used += line.count
+        }
+        return "(This conversation was archived and its history is gone from your side. Here is what we said, oldest first, so you can carry on from it:)\n\n"
+            + lines.reversed().joined(separator: "\n\n")
+    }
 }
 
 public enum SessionSpace: String, Codable, Sendable {
@@ -176,9 +246,10 @@ public enum SessionRole: String, Codable, Sendable, CaseIterable {
 }
 
 public enum SessionStore {
-    /// Sessions older than this are dropped when the list is saved.
-    public static let keepDays = 30
-    public static let maxSessions = 60
+    /// Sessions older than this are dropped when the list is saved; the archive is cleaned up by its own setting
+    /// (`ArchiveCleanup`), so sessions the user archived stay until then.
+    public static let keepDays = 90
+    public static let maxSessions = 300
 
     public static func load(from url: URL) -> [SessionRecord] {
         guard let data = try? Data(contentsOf: url) else { return [] }
@@ -190,7 +261,8 @@ public enum SessionStore {
     public static func save(_ records: [SessionRecord], to url: URL, now: Date = Date()) throws {
         let cutoff = now.addingTimeInterval(-Double(keepDays) * 86_400)
         let research = records.filter { $0.keptWithItsEntry && !$0.messages.isEmpty }
-        let rest = records.filter { !$0.keptWithItsEntry && ($0.updated >= cutoff || $0.role == .overseer) && (!$0.messages.isEmpty || $0.role == .overseer) }
+        let rest = records.filter { !$0.keptWithItsEntry && ($0.updated >= cutoff || $0.role == .overseer || $0.archived == true)
+            && (!$0.messages.isEmpty || $0.role == .overseer) }
             .sorted { $0.updated > $1.updated }
             .prefix(maxSessions)
         let kept = (research + rest).sorted { $0.updated > $1.updated }

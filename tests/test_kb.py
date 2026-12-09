@@ -259,6 +259,15 @@ class TrackerScopeTest(unittest.TestCase):
         self.assertEqual(f("Backend work"), ["wide"])
         self.assertEqual(f("Androidish: no"), ["wide"])
 
+    def test_work_naming_no_scope_goes_to_the_project_wide_scope(self):
+        owners = [({"id": "android", "project": "go", "paths": ["/a"]}, {"tags": ["Android"]}),
+                  ({"id": "ios", "project": "go", "paths": ["/i"]}, {"tags": ["iOS"]})]
+        kb.WIDE_SCOPE_OF["go"] = "go-all"
+        self.assertEqual(kb.fallback_scope(owners), "go-all")
+        self.assertEqual(kb.pr_scope(owners, "common"), "go-all")
+        self.assertEqual(kb.scopes_of_item("Shared login for both apps", [], owners, kb.fallback_scope(owners)), ["go-all"])
+        self.assertEqual(kb.fallback_scope(owners + [({"id": "overview", "project": "go", "wide": True}, {})]), "overview")
+
 
 class PeopleTest(KbTestCase):
     def test_initials_search_and_add(self):
@@ -728,11 +737,12 @@ class FollowupBacklogSettingsTest(KbTestCase):
             if "connectionData" in url:
                 return {"authenticatedUser": {"id": "me", "providerDisplayName": "Me"}}
             if "/wiql" in url:
-                return {"workItems": [{"id": 1}, {"id": 2}, {"id": 3}]}
+                return {"workItems": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]}
             if "/wit/workitems?" in url:
                 f = lambda i, t, st: {"id": i, "fields": {"System.Title": t, "System.State": st, "System.WorkItemType": "Product Backlog Item",
                                                           "System.IterationPath": "P\\S1"}}
-                return {"value": [f(1, "A: First", "New"), f(2, "A: Second", "Committed"), f(3, "B: Third", "Approved")]}
+                return {"value": [f(1, "A: First", "New"), f(2, "A: Second", "Committed"), f(3, "B: Third", "Approved"),
+                                  f(4, "Shared work for both apps", "New")]}
             if "/workitems?api" in url and "pullRequests/10/" in url:
                 return {"value": [{"id": "2"}]}
             if "pullrequests?" in url:

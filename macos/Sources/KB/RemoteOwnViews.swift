@@ -120,7 +120,12 @@ struct RemoteSessionView: View {
                         } else if t?.items.isEmpty == true {
                             Text("Nothing said yet.").foregroundStyle(.secondary)
                         }
-                        ForEach(t?.items ?? []) { RemoteItemView(item: $0) }
+                        let lastReply = t?.items.last(where: { $0.role != "tool" && $0.role != "status" })
+                        ForEach(t?.items ?? []) { item in
+                            RemoteItemView(item: item,
+                                           open: item.previews.map { p in { model.openPreviews(.remote(mindmill: mindmill.id, id: p.id)) } },
+                                           choose: item.id == lastReply?.id && item.role == "assistant" && s?.busy != true ? { answer($0) } : nil)
+                        }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(16)
@@ -167,6 +172,15 @@ struct RemoteSessionView: View {
         }
     }
 
+    private func answer(_ option: String) {
+        guard !sending, let t = transcript else { return }
+        sending = true
+        Task {
+            do { try await t.send(ChoiceAnswer.label(option)) } catch { model.notice = error.localizedDescription }
+            sending = false
+        }
+    }
+
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending, let t = transcript else { return }
@@ -186,6 +200,10 @@ struct RemoteSessionView: View {
 /// One line of a remote transcript.
 private struct RemoteItemView: View {
     let item: RemoteSessionItem
+    /// Opens the reply's previews, when it has any.
+    var open: (() -> Void)?
+    /// Answers the reply's choices, when it is the one waiting.
+    var choose: ((String) -> Void)?
 
     var body: some View {
         switch item.role {
@@ -198,7 +216,9 @@ private struct RemoteItemView: View {
                     .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
             }
         case "assistant":
-            Text(Self.markdown(item.text)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            MarkdownDocument(text: item.text,
+                             choices: choose.map { pick in ChoiceHandler(multi: false, picked: [], toggle: { _ in }, choose: pick) },
+                             previews: open)
         case "tool":
             Label(item.text, systemImage: "wrench.and.screwdriver")
                 .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
@@ -330,7 +350,9 @@ struct RemoteMyWorkPanel: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.top, 22)
+                .padding(.bottom, 14)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .task(id: (model.remoteScope ?? "") + (m.remoteIndex == nil ? "" : "+")) { await load(m) }

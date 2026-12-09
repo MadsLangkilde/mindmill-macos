@@ -917,7 +917,7 @@ struct MockRunner: CommandRunning {
         let now = Date()
         let fresh = SessionRecord(title: "PBI", project: "p", claudeSessionID: "c1", workingDirectory: "/tmp", updated: now,
                                   extraTools: ["Bash(npm:*)"], messages: [.init(role: "user", text: "hi")])
-        let old = SessionRecord(title: "Old", project: nil, workingDirectory: "/tmp", updated: now.addingTimeInterval(-40 * 86_400),
+        let old = SessionRecord(title: "Old", project: nil, workingDirectory: "/tmp", updated: now.addingTimeInterval(-100 * 86_400),
                                 messages: [.init(role: "user", text: "x")])
         let empty = SessionRecord(title: "Empty", project: nil, workingDirectory: "/tmp", updated: now)
         try SessionStore.save([old, fresh, empty], to: url, now: now)

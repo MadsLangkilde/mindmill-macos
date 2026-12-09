@@ -147,7 +147,8 @@ struct MyWorkView: View {
             ListSearchField(key: .myWork, prompt: "Search my work", inset: 0)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.top, 22)
+        .padding(.bottom, 12)
     }
 
     private var query: String { model.listQuery(.myWork) }
@@ -405,7 +406,7 @@ struct WorkItemRow: View {
             }
         } action: {
             if let session {
-                ImplementingButton(session: session, pr: item.prs.lazy.compactMap { model.pullRequests?.pr($0.id) }.first)
+                ImplementingButton(session: session, pr: item.prs.lazy.compactMap { model.pullRequests?.pr($0.id) }.first, start: item.start)
             } else if item.stage == .notStarted {
                 ImplementButton(item: item, show: true)
             } else {
@@ -426,7 +427,7 @@ struct WorkItemRow: View {
                 NSPasteboard.general.setString(String(item.id), forType: .string)
             }
             Divider()
-            if session == nil { Button("Implement…") { model.startImplement(item, show: true) } }
+            if session == nil { Button(item.start.button) { model.startImplement(item, show: true) } }
             Button("Continue in a New Session") { model.continueItem(item) }
             if let s = session {
                 Divider()
@@ -436,8 +437,8 @@ struct WorkItemRow: View {
     }
 }
 
-/// "Implement…": asks how (pace and strategy), then starts. Once a session works on the item it reads
-/// "Implementing…" and opens that session in Build.
+/// "Implement…" ("Start…" for a spike): asks how, then starts. Once a session works on the item it shows that
+/// session's state and opens it in Build.
 struct ImplementButton: View {
     @Environment(AppModel.self) private var model
     let item: MyWork.Item
@@ -446,12 +447,14 @@ struct ImplementButton: View {
 
     var body: some View {
         if let session = model.sessions(forKey: item.sessionKey).first {
-            ImplementingButton(session: session, pr: item.prs.lazy.compactMap { model.pullRequests?.pr($0.id) }.first)
+            ImplementingButton(session: session, pr: item.prs.lazy.compactMap { model.pullRequests?.pr($0.id) }.first, start: item.start)
         } else {
-            Button { model.startImplement(item, show: show) } label: { Label("Implement…", systemImage: "play.fill") }
+            Button { model.startImplement(item, show: show) } label: { Label(item.start.button, systemImage: "play.fill") }
                 .buttonStyle(.borderedProminent)
                 .fixedSize()
-                .help("Choose the pace and the strategy, then start")
+                .help(item.start == .investigate
+                      ? "A spike: \(Brain.name) investigates, writes the findings on the work item and suggests what follows, without a pull request"
+                      : "Choose the pace and the strategy, then start")
         }
     }
 }
@@ -462,6 +465,7 @@ struct ImplementingButton: View {
     @Environment(AppModel.self) private var model
     let session: WorkSession
     var pr: PullRequest? = nil
+    var start: WorkStart = .implement
 
     var body: some View {
         let state = session.crewState
@@ -469,7 +473,7 @@ struct ImplementingButton: View {
         Button { model.openSession(session) } label: {
             HStack(spacing: 6) {
                 if turn == .implementing { ProgressView().controlSize(.mini) } else { StateDot(state: state) }
-                Text(turn.buttonTitle)
+                Text(turn.buttonTitle(start))
                 Image(systemName: "chevron.right").font(.caption2)
             }
         }
@@ -567,16 +571,22 @@ struct ImplementSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Implement #\(String(request.item.id))").font(.title2.weight(.semibold))
+            Text("\(request.item.start.verb) #\(String(request.item.id))").font(.title2.weight(.semibold))
             Text(request.item.title).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Pace").font(.headline)
-                Picker("Pace", selection: $mode) {
-                    Text("Ask me along the way").tag(ImplementMode.guided)
-                    Text("Fast, straight to a PR").tag(ImplementMode.fast)
+            if request.item.start == .investigate {
+                Label("A spike: \(Brain.name) finds out what it asks, writes the findings on the work item and suggests the work items that follow. No pull request.",
+                      systemImage: "magnifyingglass")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Pace").font(.headline)
+                    Picker("Pace", selection: $mode) {
+                        Text("Ask me along the way").tag(ImplementMode.guided)
+                        Text("Fast, straight to a PR").tag(ImplementMode.fast)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
             Text("Strategy").font(.headline)
             ScrollView {

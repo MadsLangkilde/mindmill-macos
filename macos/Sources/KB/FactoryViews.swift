@@ -389,6 +389,12 @@ private struct FactoryHeader: View {
                         Button { model.stopFactory(factory.id) } label: { Label("Stop", systemImage: "stop.fill") }
                             .help("Start nothing new. Sessions working finish the step they're on and push.")
                     }
+                    if run?.status == .windingDown {
+                        Button { model.startFactory(factory.id) } label: { Label("Keep Running", systemImage: "play.fill") }
+                            .help("Take new work items again instead of stopping")
+                        Button { model.stopFactory(factory.id) } label: { Label("Stop Now", systemImage: "stop.fill") }
+                            .help("Stop at once: its sessions stop where they are. Starting it again carries on from there.")
+                    }
                 } else {
                     Button { model.startFactory(factory.id) } label: { Label("Start", systemImage: "play.fill") }
                         .buttonStyle(.borderedProminent)
@@ -396,6 +402,8 @@ private struct FactoryHeader: View {
                         .disabled(!factory.rules.problems.isEmpty)
                         .help(factory.rules.problems.first ?? "Start picking work items by these rules")
                 }
+                Button { model.askAboutFactory(factory.id) } label: { Label("Ask Mindmill", systemImage: "sparkles") }
+                    .help("A session about this factory beside it: why it does what it does, what to change. It's kept under the factory in the list.")
                 Button { model.factoryEditor = FactoryEditRequest(factoryID: factory.id) } label: { Label("Edit Rules…", systemImage: "slider.horizontal.3") }
                 Button { sharing = FactorySharingRequest(id: factory.id) } label: { Label("Share…", systemImage: "person.2") }
                     .help("Who else may see and use this factory from their own Mindmill")
@@ -1489,6 +1497,10 @@ struct FactoryListRow: View {
                 if run?.isPaused == true { Button("Resume") { model.resumeFactory(factory.id) } }
                 else if run?.status == .running { Button("Pause") { model.pauseFactory(factory.id) } }
                 if run?.status == .running { Button("Stop") { model.stopFactory(factory.id) } }
+                if run?.status == .windingDown {
+                    Button("Keep Running") { model.startFactory(factory.id) }
+                    Button("Stop Now") { model.stopFactory(factory.id) }
+                }
             } else {
                 Button("Start") { model.startFactory(factory.id) }.disabled(!factory.rules.problems.isEmpty)
             }

@@ -394,19 +394,6 @@ struct DeliveryTests {
         #expect(tf.event?["platform"]?.string == "ios")
         #expect(tf.summary["platform"]?.string == "ios")
         #expect(TestDelivery(scope: "s", target: "t", kind: .preview, title: "x").event?["platform"] == nil)
-        var card = TestReviewCard(scope: "s", title: "t", summary: "", delivery: tf.id)
-        card.platform = tf.platform
-        #expect(card.json["platform"]?.string == "ios")
-    }
-
-    @Test func reviewCardsCompareWithTheOneBefore() {
-        let old = TestReviewCard(id: "old", scope: "s", title: "a", summary: "", images: [.init(title: "Home", path: "home.png")])
-        var new = TestReviewCard(id: "new", scope: "s", title: "b", summary: "", images: [.init(title: "Home", path: "home.png"), .init(title: "Cart", path: "cart.png")])
-        let copies = new.compare(with: old)
-        #expect(new.images[0].before == "before-home.png")
-        #expect(new.images[1].before == nil)
-        #expect(copies.count == 1)
-        #expect(new.json["images"]?.array?.first?["before"]?.string == "before-home.png")
     }
 
     @Test func plotsNumbersFromDeviceOutput() {

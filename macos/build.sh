@@ -69,6 +69,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSLocalNetworkUsageDescription</key><string>Mindmill lets your phones and other people's Mindmills on this network find and reach this Mac, as you allow in Settings → Remote and Network.</string>
   <key>NSBonjourServices</key><array><string>_mindmill._tcp</string></array>
   <key>NSSpeechRecognitionUsageDescription</key><string>Mindmill turns meeting audio into text on this Mac, without sending it anywhere.</string>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dk.langkilde.kb.session</string>
+      <key>UTTypeDescription</key><string>Mindmill Session</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    </dict>
+  </array>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

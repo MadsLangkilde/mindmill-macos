@@ -138,7 +138,7 @@ public struct PushNote: Equatable, Sendable {
     public var body: String
     public var route: String
     public var id: String?
-    /// Only phones of this platform (a review card's build); nil: any.
+    /// Only phones of this platform; nil: any.
     public var platform: String?
 
     public init(title: String, body: String, route: String, id: String? = nil, platform: String? = nil) {
@@ -149,13 +149,10 @@ public struct PushNote: Equatable, Sendable {
         self.platform = platform
     }
 
-    /// The push an event deserves, if any: a review card that's ready, a factory that asks, a session that starts to
+    /// The push an event deserves, if any: a factory that asks, a session that starts to
     /// need the user. `wasWaiting` says whether that session already needed the user (so it pushes once).
     public static func from(event name: String, data: JSONValue, wasWaiting: Bool = false, factoryQuestions: Int = 0) -> PushNote? {
         switch name {
-        case "review.card":
-            return PushNote(title: "Ready for review", body: data["title"]?.string ?? "A change is ready to try.", route: "test",
-                            id: data["id"]?.string, platform: data["platform"]?.string)
         case "factory.changed" where factoryQuestions > 0:
             return PushNote(title: "A factory needs you", body: factoryQuestions == 1 ? "It has a question." : "It has \(factoryQuestions) questions.",
                             route: "factories", id: data["id"]?.string)

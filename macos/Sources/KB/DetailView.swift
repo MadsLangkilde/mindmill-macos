@@ -45,11 +45,7 @@ struct DetailView: View {
         } else if model.isSearching, let id = model.selectedWorkItem, let item = model.workItem(id) {
             WorkItemDetailView(item: item)
         } else if model.sidebarSelection == .sessions, !model.isSearching {
-            if let s = model.selectedSession, s.space == .plan {
-                SessionView(session: s).id(s.id)
-            } else {
-                SessionStartView()
-            }
+            PlanPanes()
         } else if model.sidebarSelection == .pullRequests, !model.isSearching {
             if let id = model.selectedPR {
                 PullRequestDetailView(id: id).id(id)
@@ -91,8 +87,20 @@ struct EntryDetailView: View {
     @Environment(AppModel.self) private var model
     let doc: EntryDocument
     @State private var bodyHeight: CGFloat = 200
+    @State private var wholeMeetingFile = false
 
     var body: some View {
+        if !doc.isNew, model.openItemChats.contains(doc.id.rawValue) {
+            VSplitView {
+                entry.frame(minHeight: 160, maxHeight: .infinity)
+                ItemChatPanel(id: doc.id, title: doc.title).frame(minHeight: 240, idealHeight: 380, maxHeight: .infinity)
+            }
+        } else {
+            entry
+        }
+    }
+
+    private var entry: some View {
         VStack(spacing: 0) {
             if let conflict = model.diskConflict {
                 ConflictBanner(conflict: conflict)
@@ -108,7 +116,15 @@ struct EntryDetailView: View {
                         .padding(.top, 16)
                         .padding(.bottom, 12)
                 }
+                if doc.id.section == .meetings && !wholeMeetingFile {
+                    MeetingNotesEditor(doc: doc, wholeFile: $wholeMeetingFile).id(doc.id)
+                } else {
                 HStack {
+                    if doc.id.section == .meetings {
+                        Button("Edit Notes and Summary") { wholeMeetingFile = false }
+                            .controlSize(.small)
+                            .help("Edit only what was written in the meeting and its summary")
+                    }
                     Spacer()
                     Button {
                         model.diagramRequest = DiagramRequest(title: "New Diagram", source: MermaidBlocks.templates[0].source,
@@ -130,6 +146,7 @@ struct EntryDetailView: View {
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
+                }
             } else {
                 // One scroll for the whole entry: the header and the body move together.
                 let renderer = MarkdownRenderer(linkRewriter: MarkdownRenderer.entryLinkRewriter, diagramLinks: true, zoomLinks: true)
@@ -143,6 +160,11 @@ struct EntryDetailView: View {
                             .padding(.horizontal, 24)
                             .padding(.top, 16)
                             .padding(.bottom, 12)
+                        if !doc.isNew {
+                            ItemAskButton(id: doc.id, title: doc.title)
+                                .padding(.horizontal, 24)
+                                .padding(.bottom, 12)
+                        }
                         if !doc.isNew, doc.id.section == .discussions {
                             DiscussionPanel(id: doc.id)
                                 .padding(.horizontal, 24)
@@ -214,13 +236,6 @@ struct EntryDetailView: View {
                 }
                 .disabled(doc.isNew)
                 .help("Open in default editor")
-                Button {
-                    model.askAbout(.entry(doc.id, title: doc.title))
-                } label: {
-                    Label("Ask \(Brain.name) About This", systemImage: "questionmark.bubble")
-                }
-                .disabled(doc.isNew)
-                .help("Ask \(Brain.name) about this entry")
                 if AppModel.pbiSources.contains(doc.id.section) {
                     Button {
                         model.newPBIRequest = NewPBIRequest(source: doc.id)
@@ -230,13 +245,6 @@ struct EntryDetailView: View {
                     .disabled(doc.isNew)
                     .help("A PBI or bug from this, after checking the backlog for one that exists")
                 }
-                Button {
-                    model.workWithClaude(.entry(doc.id, title: doc.title))
-                } label: {
-                    Label("Work on It with \(Brain.name)", systemImage: "sparkles")
-                }
-                .disabled(doc.isNew)
-                .help("Start a \(Brain.name) session about this entry")
                 Button(role: .destructive) {
                     model.requestDelete(doc.id)
                 } label: {

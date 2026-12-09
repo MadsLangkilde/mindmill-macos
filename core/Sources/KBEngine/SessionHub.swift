@@ -81,6 +81,7 @@ public final class SessionHub {
     @ObservationIgnored var waitingNotified: Set<String> = []
     @ObservationIgnored var landingsChecked: Date?
     @ObservationIgnored var landingsRunning = false
+    @ObservationIgnored var archiveCleaned = Date.distantPast
     @ObservationIgnored var prWatchTask: Task<Void, Never>?
     /// Where the sessions are saved; tests point it elsewhere.
     @ObservationIgnored public var storeURL = AppPaths.instanceFile("sessions.json")
@@ -102,7 +103,11 @@ public final class SessionHub {
         let fresh = SessionStore.load(from: storeURL).map(WorkSession.init(record:))
         let known = Set(list.map(\.id))
         list += fresh.filter { !known.contains($0.id) }
-        for s in fresh where !known.contains(s.id) { wire(s) }
+        for s in fresh where !known.contains(s.id) {
+            // Saved by an earlier version while the user was still to choose: what was written in it keeps it.
+            if s.keeping == .undecided { s.keeping = .saved }
+            wire(s)
+        }
         if strategies.isEmpty { reloadStrategies() }
         groupSessionsByWork()
     }
@@ -140,7 +145,7 @@ public final class SessionHub {
                            message: String? = nil, display: String? = nil, role: SessionRole = .solo, parentID: String? = nil,
                            model: String? = nil, strategy: Strategy? = nil, about: String? = nil, show: Bool = true,
                            space: SessionSpace? = nil, workingDirectory: URL? = nil, ask: Bool = false, incognito: Bool = false,
-                           spoken: Bool = false, from: String? = nil) -> WorkSession {
+                           spoken: Bool = false, from: String? = nil, attached: Bool = false) -> WorkSession {
         loadIfNeeded()
         var role = role, parentID = parentID
         // More work on something that already has a session goes under it.
@@ -158,7 +163,12 @@ public final class SessionHub {
                                                   workingDirectory: cwd.path, role: role, parentID: parentID,
                                                   model: model, about: aboutID, space: space))
         s.subject = subject
-        s.keeping = incognito ? .incognito : SessionKeeping.initial(role: s.role, parentID: s.parentID, shown: show, about: aboutID)
+        s.attached = attached && s.space == .plan
+        s.keeping = SessionKeeping.initial(role: s.role, parentID: s.parentID, shown: show || s.attached, about: aboutID)
+        if incognito, s.parentID == nil, s.role != .overseer {
+            s.keeping = .incognito
+            s.keepingNote = SessionKeeping.incognitoNote
+        }
         s.ask = ask
         wire(s)
         list.insert(s, at: 0)
@@ -218,7 +228,10 @@ public final class SessionHub {
         }
         s.limitStopped = false
         s.held = false
-        if s.space == .plan, s.archived == true { s.archived = nil }
+        if s.space == .plan, s.archived == true {
+            s.archived = nil
+            s.archivedAt = nil
+        }
         let fresh = !s.chat.isRunning
         // Claude keeps no transcript of a session that ran incognito: a new process is told what was said.
         let forgotten = fresh && s.transcriptMissing
@@ -265,6 +278,7 @@ public final class SessionHub {
             s.title = first.count > 60 ? String(first.prefix(57)) + "…" : first
         }
         if !alreadyShown { onSent?(s, files) }
+        s.keeping = SessionKeeping.afterMessage(s.keeping)
         s.updated = Date()
         let shown = display ?? (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !files.isEmpty ? "" : trimmed)
         if alreadyShown {
@@ -505,19 +519,27 @@ public final class SessionHub {
              in: s, display: "Reconnect tools")
     }
 
-    /// The user saves the session or goes incognito. Going incognito takes it out of the saved sessions at once; the
-    /// session hears of the change with the next message.
+    /// The user turns incognito on or off, or saves an incognito session after all. Before anything is written the
+    /// switch goes either way and the session is told nothing; after, it hears of the change with the next message.
     public func setKeeping(_ s: WorkSession, _ k: SessionKeeping) {
         guard s.keeping != k else { return }
         let was = s.keeping
-        s.keeping = k
+        let written = s.chat.items.contains { $0.role == .user }
+        s.keeping = !written && k == .saved ? .undecided : k
         if k == .incognito {
             s.keepingNote = SessionKeeping.incognitoNote
         } else if was == .incognito {
-            s.keepingNote = SessionKeeping.savedNote
+            s.keepingNote = written ? SessionKeeping.savedNote : nil
         }
         save()
         crewChanged()
+    }
+
+    /// The user doesn't want the session they just started: it goes, with what Claude Code kept of it.
+    public func abandon(_ s: WorkSession) {
+        s.chat.stop()
+        forgetTranscript(s)
+        delete(s)
     }
 
     public func delete(_ s: WorkSession) {
@@ -557,8 +579,8 @@ public final class SessionHub {
     /// Quick Start: a session in Build with no title, brief or strategy. It shows in the list once something is written
     /// in it, titled from its first message, and goes away if nothing is (`discardIfEmpty`).
     @discardableResult
-    public func startQuick(project: String?) -> WorkSession {
-        let s = newSession(project: project, role: .solo, space: .build)
+    public func startQuick(project: String?, incognito: Bool = false) -> WorkSession {
+        let s = newSession(project: project, role: .solo, space: .build, incognito: incognito)
         s.quickDraft = true
         crewChanged()
         return s
@@ -569,8 +591,22 @@ public final class SessionHub {
         guard s.isEmptyDraft else { return }
         delete(s)
     }
+    /// Plan → Sessions: Plan sessions that something was written in, without those kept with their item.
     public var planSessions: [WorkSession] {
-        list.filter { $0.space == .plan && $0.role != .overseer }.sorted { $0.updated > $1.updated }
+        list.filter { $0.space == .plan && $0.role != .overseer && !$0.attached && !$0.isEmptyDraft }.sorted { $0.updated > $1.updated }
+    }
+
+    /// The conversation kept with an item (`about`), the latest when there are several.
+    public func attachedSession(about: String) -> WorkSession? {
+        list.filter { $0.attached && $0.about == about }.max { $0.updated < $1.updated }
+    }
+
+    /// A conversation kept with its item also lists with the Plan sessions from now on.
+    public func addToPlanSessions(_ s: WorkSession) {
+        guard s.attached else { return }
+        s.attached = false
+        save()
+        crewChanged()
     }
     public var buildSessionsNeedingUser: [WorkSession] {
         buildSessions.filter { $0.role != .overseer && $0.crewState.needsUser }
@@ -623,8 +659,76 @@ public final class SessionHub {
 }
 
 extension SessionHub {
-    /// Removes what the AI's own tool kept of an incognito session (Claude Code's transcript of it), so nothing of
-    /// it stays on disk.
+    /// Incognito sessions leave nothing behind when Mindmill closes: they were never saved, and this deletes what
+    /// Claude Code kept of their conversations.
+    public func forgetIncognito() {
+        for s in list where s.isIncognito {
+            s.chat.stop()
+            forgetTranscript(s)
+        }
+    }
+
+    /// Where Claude Code keeps the session's conversation, when it still does.
+    func transcriptFile(_ s: WorkSession) -> URL? {
+        guard let sid = s.claudeSessionID, !sid.isEmpty, !sid.contains("/") else { return nil }
+        let fm = FileManager.default
+        let projects = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        for dir in (try? fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? [] {
+            let file = dir.appendingPathComponent(sid + ".jsonl")
+            if fm.fileExists(atPath: file.path) { return file }
+        }
+        return nil
+    }
+
+    /// How an archived session would come back (`SessionRestore`).
+    public func restoreWay(_ s: WorkSession) -> SessionRestore {
+        if s.chat.isRunning { return .resume }
+        let messages = s.chat.items.filter { $0.role == .user || $0.role == .assistant }.count
+        return SessionRestore.of(hasTranscript: transcriptFile(s) != nil, claudeSessionID: s.claudeSessionID, messages: messages)
+    }
+
+    /// Brings an archived session back, to carry on with: false when nothing of it is left, and then it is deleted.
+    /// When Claude Code no longer has its conversation, the next message starts a new one with what was said.
+    @discardableResult
+    public func restore(_ s: WorkSession) -> Bool {
+        switch restoreWay(s) {
+        case .gone:
+            delete(s)
+            return false
+        case .reseed:
+            let said = s.chat.items.filter { $0.role == .user || $0.role == .assistant }.map { (role: $0.role.rawValue, text: $0.text) }
+            s.claudeSessionID = nil
+            s.pendingSetup = [SessionRestore.recap(said), s.pendingSetup].compactMap { $0 }.joined(separator: "\n\n")
+        case .resume:
+            break
+        }
+        setArchived(s, false)
+        crewChanged()
+        return true
+    }
+
+    /// Deletes archived sessions kept longer than the user's setting, and archived ones that can't come back.
+    /// Sessions that live with their entry (research, notes) stay as long as it does.
+    public func cleanUpArchive(now: Date = Date()) {
+        loadIfNeeded()
+        let days = ArchiveCleanup.days(defaults)
+        var removed = false
+        for s in list where s.role != .overseer && !s.keptWithItsEntry && !s.chat.isRunning && sessionArchived(s) {
+            if s.role == .member, let lead = s.parentID.flatMap({ session($0) }), sessionArchived(lead) { continue }
+            let since = s.archivedAt ?? doneSince?[s.id] ?? s.updated
+            if ArchiveCleanup.expired(since: since, days: days, now: now) || restoreWay(s) == .gone {
+                for m in members(of: s) { list.removeAll { $0.id == m.id } }
+                list.removeAll { $0.id == s.id }
+                onDeleted?(s)
+                removed = true
+            }
+        }
+        if removed {
+            save()
+            crewChanged()
+        }
+    }
+
     func forgetTranscript(_ s: WorkSession) {
         guard let sid = s.claudeSessionID, !sid.isEmpty, !sid.contains("/") else { return }
         let fm = FileManager.default

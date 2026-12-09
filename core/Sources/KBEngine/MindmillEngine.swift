@@ -195,7 +195,7 @@ public final class MindmillEngine {
     @ObservationIgnored public private(set) lazy var links = NetworkLinks(engine: self, folder: remote.folder)
     /// Project scans.
     @ObservationIgnored public private(set) lazy var scans = ScanRunner(engine: self)
-    /// Testing: targets, deliveries to the phone and review cards.
+    /// Testing: targets and deliveries to the phone.
     @ObservationIgnored public private(set) lazy var tests = TestRunner(engine: self, folder: dataFolder)
     /// Each tracker's sprints and the sprint reviews.
     @ObservationIgnored public private(set) lazy var sprints = SprintCenter(engine: self, watchURL: dataFile("sprints.json"))
@@ -249,6 +249,7 @@ public final class MindmillEngine {
         remote.onClientClosed = { [weak self] client in self?.clientClosed(client) }
         actions.onRun = { [weak self] name, channel, result in self?.forwardVoiceAction(name, channel, result) }
         registerMethods()
+        registerMeetingNoteMethods()
         registerVoiceMethods()
         registerExtensionMethods()
         registerDesktopExtras()
@@ -262,6 +263,7 @@ public final class MindmillEngine {
         registerSprintActions()
         registerBacklogActions()
         registerPlanActions()
+        registerTaskActions()
         onTrackerChanged = { [weak self] in self?.tracker.refreshBacklog(force: true) }
         ClaudeChat.onUsage = { [weak self] u in self?.usage.record(u) }
         ClaudeChat.onLimit = { [weak self] _, l in self?.usage.reached(l) }

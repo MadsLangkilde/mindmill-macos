@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A list section that folds: the whole header toggles it, and the arrow has its own space at the trailing edge,
 /// shown on hover (and while folded), so nothing in the header moves. Used instead of `Section(isExpanded:)`, whose
-/// sidebar arrow appears on hover and pushes the header's badges aside.
+/// sidebar arrow appears on hover and pushes the header's badges aside. The sidebar's own folding is turned off: its
+/// arrow showed beside this one, and a section it folded behind this one's back left rows that took no clicks.
 struct FoldableSection<Content: View, Header: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder var content: Content
@@ -20,6 +21,7 @@ struct FoldableSection<Content: View, Header: View>: View {
         } header: {
             FoldHeader(isExpanded: $isExpanded) { header }
         }
+        .collapsible(false)
     }
 }
 

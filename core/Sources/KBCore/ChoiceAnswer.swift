@@ -70,7 +70,7 @@ public enum ChoiceAnswer {
                 if t.hasPrefix("```") { skipping = false }
                 continue
             }
-            if t.hasPrefix("```"), t.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("choices") {
+            if t.hasPrefix("```"), ["choices", "previews"].contains(where: t.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased().hasPrefix) {
                 skipping = true
                 continue
             }

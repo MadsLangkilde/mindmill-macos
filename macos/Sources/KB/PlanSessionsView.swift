@@ -232,7 +232,7 @@ struct PlanSessionsList: View {
                     let s = model.newSession(project: project.id, show: false)
                     model.selectedSessionID = s.id
                 } label: { Label("New Session", systemImage: "square.and.pencil") }
-                .help("A new \(Brain.name) session in \(project.title)")
+                .help("A new \(Brain.name) session in \(project.title). Turn on Incognito in it before you write, to keep nothing of it.")
                 Button {
                     Task { _ = await model.assistantSession(scope: project.id, new: true, show: true) }
                 } label: { Label("Assistant", systemImage: "wand.and.stars") }
@@ -242,7 +242,8 @@ struct PlanSessionsList: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            List(selection: $model.selectedSessionID) {
+            List(selection: Binding(get: { model.selectedSessionID },
+                                    set: { if model.clickedSession($0) { model.selectedSessionID = $0 } })) {
                 if groups.sections.isEmpty && groups.older.isEmpty {
                     ListEmptyState(title: groups.archived.isEmpty ? "No sessions yet" : "No open sessions",
                                    systemImage: "bubble.left.and.text.bubble.right",
@@ -251,6 +252,7 @@ struct PlanSessionsList: View {
                 PlanSessionSections(groups: groups, scope: allScopes ? nil : project.id)
             }
             .listStyle(.inset)
+            .animation(.smooth(duration: 0.35), value: groups.rows)
         }
         .onAppear {
             model.loadSessionsIfNeeded()
@@ -304,8 +306,14 @@ struct PlanSessionSections: View {
         switch item {
         case .session(let s):
             PlanSessionRow(session: s, showScope: scope == nil || s.project != scope)
+                .runningRow(s.crewState == .working)
                 .tag(s.id)
+                .itemProvider { NSItemProvider.session(s.id) }
                 .contextMenu {
+                    if !inSessionsWindow {
+                        Button("Open Beside") { model.planLayout.drop(s.id, on: model.planLayout.active, .trailing) }
+                        Button("Open Below") { model.planLayout.drop(s.id, on: model.planLayout.active, .bottom) }
+                    }
                     if !inSessionsWindow {
                         Button("Open in Its Own Window") {
                             model.selectedSessionID = s.id
@@ -325,6 +333,7 @@ struct PlanSessionSections: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .runningRow(false)
             .contextMenu {
                 Button(c.place == .meeting ? "Open Meeting" : c.place == .goals ? "Open Goal" : "Open Ask") { model.openLinked(c) }
                 Divider()
@@ -410,13 +419,15 @@ struct PlanSessionRow: View {
         HStack(alignment: .top, spacing: 8) {
             StateDot(state: state).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(session.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if state == .working { WorkingWord() }
+                }
                 ChipRow(spacing: 5) {
                     if session.isIncognito { Chip(text: "Incognito", color: .secondary, systemImage: "eye.slash") }
                     if state.needsUser {
                         StatusPill(status: state == .blocked ? .needsPermission : .needsInput, compact: true)
-                    } else if state == .working {
-                        StatusPill(status: .running, compact: true)
                     }
                     if session.planKind == .workItems {
                         let created = session.createdItems
@@ -430,7 +441,7 @@ struct PlanSessionRow: View {
                 }
             }
         }
-        .padding(.vertical, 3)
+
     }
 
     private var caption: String {
@@ -481,7 +492,7 @@ struct CreatedItemsBar: View {
                 if let building {
                     Button("Open in Build") { model.openSession(building) }
                 } else if let item {
-                    Button("Implement…") { model.startImplement(item, show: true) }
+                    Button(item.start.button) { model.startImplement(item, show: true) }
                         .buttonStyle(.borderedProminent)
                         .help("Start it in Build; the Build session links back to this conversation")
                 } else {
@@ -510,5 +521,43 @@ struct PlannedInLink: View {
             .font(.caption)
             .help("Open the Plan session that created #\(id)")
         }
+    }
+}
+
+/// Plan → Sessions' detail: the sessions in panes, placed by dragging them from the list or by their bars.
+struct PlanPanes: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        PaneGrid(layout: model.planLayout, activated: { model.selectedSessionID = $0 }) { pane in
+            if let s = model.session(pane.item), s.space == .plan {
+                SessionView(session: s).id(s.id)
+            } else {
+                SessionStartView()
+            }
+        }
+        .onChange(of: model.selectedSessionID) { _, new in pick(new) }
+        .onAppear {
+            model.loadSessionsIfNeeded()
+            model.planLayout.prune { model.session($0)?.space == .plan }
+            if model.selectedSessionID == nil {
+                model.selectedSessionID = model.planLayout.activeItem
+            } else {
+                pick(model.selectedSessionID)
+            }
+        }
+    }
+
+    /// Only Plan sessions go in these panes; a linked conversation opens where it lives.
+    private func pick(_ id: String?) {
+        guard id == nil || model.session(id)?.space == .plan else { return }
+        model.planLayout.picked(id) { model.openSessionWindow($0) }
+    }
+}
+
+extension PlanSessions.Groups where Item == PlanItem {
+    /// Every row in order, so the list can animate rows coming and going.
+    var rows: [String] {
+        sections.flatMap { s in ["#\(s.kind)"] + s.items.map(\.id) } + ["#older"] + older.map(\.id) + ["#archived"] + archived.map(\.id)
     }
 }

@@ -91,7 +91,8 @@ public enum RealtimeTools {
     and run it with run_action. When a tool answers that it needs confirmation, ask the user exactly its question, and call \
     confirm_action only after a clear yes, otherwise cancel_action. For deeper work, or a question no action answers, \
     use ask_brain. Keep going until the user says goodbye.
-    """
+
+    """ + VoicePrompt.clarifyAndConfirm
 }
 
 extension JSONValue {

@@ -29,10 +29,14 @@ public struct NewSessionPlan: Equatable, Sendable {
     public var ask: Bool
     /// Kept nowhere.
     public var incognito: Bool
+    /// A Build session about this software factory.
+    public var factory: String?
 
-    public init(space: SessionSpace, project: String?, assistant: Bool, ask: Bool = false, incognito: Bool = false) {
+    public init(space: SessionSpace, project: String?, assistant: Bool, ask: Bool = false, incognito: Bool = false,
+                factory: String? = nil) {
         self.space = space
         self.project = project
+        self.factory = factory
         self.assistant = assistant && space == .plan
         self.ask = ask
         self.incognito = incognito
