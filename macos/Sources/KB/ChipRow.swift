@@ -18,17 +18,30 @@ struct FlowLayout: Layout {
     var lineSpacing: CGFloat?
     var centered = true
 
-    private struct Line {
+    struct Line {
         var items: [(index: Int, size: CGSize)] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
     }
 
-    private func lines(_ maxWidth: CGFloat?, _ subviews: Subviews) -> [Line] {
+    /// Sizes asked for once per layout pass: SwiftUI measures a row several times while it lays a list out.
+    struct Cache {
+        var ideal: [CGSize]?
+        var lines: [CGFloat?: [Line]] = [:]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+    private func lines(_ maxWidth: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> [Line] {
+        if let hit = cache.lines[maxWidth] { return hit }
+        let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits(.unspecified) }
+        cache.ideal = ideal
         var result: [Line] = []
         var line = Line()
         for (i, s) in subviews.enumerated() {
-            var size = s.sizeThatFits(.unspecified)
+            var size = ideal[i]
             if let maxWidth, size.width > maxWidth {
                 size = s.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
                 size.width = min(size.width, maxWidth)
@@ -43,20 +56,21 @@ struct FlowLayout: Layout {
             line.items.append((i, size))
         }
         if !line.items.isEmpty { result.append(line) }
+        cache.lines[maxWidth] = result
         return result
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let ls = lines(proposal.width, subviews)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let ls = lines(proposal.width, subviews, &cache)
         let gap = lineSpacing ?? spacing
         let height = ls.reduce(0) { $0 + $1.height } + gap * CGFloat(max(0, ls.count - 1))
         return CGSize(width: ls.map(\.width).max() ?? 0, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         let gap = lineSpacing ?? spacing
         var y = bounds.minY
-        for line in lines(bounds.width, subviews) {
+        for line in lines(bounds.width, subviews, &cache) {
             var x = bounds.minX
             for item in line.items {
                 let dy = centered ? (line.height - item.size.height) / 2 : 0
@@ -185,5 +199,27 @@ struct BoardLayout: Layout {
             }
             y += height + spacing
         }
+    }
+}
+
+/// A window's content at the size the window gives it, at least `minimum`. SwiftUI asks a window's content for its
+/// smallest and largest size whenever anything in it changes; a plain `.frame(minWidth:minHeight:)` answers by
+/// measuring every view in the window, which made each click wait. This answers from `minimum` alone.
+struct WindowContentLayout: Layout {
+    let minimum: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: max(minimum.width, proposal.width ?? minimum.width), height: max(minimum.height, proposal.height ?? minimum.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for s in subviews { s.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
+extension View {
+    /// The window's content fills the window, which can't get smaller than `width` × `height`.
+    func windowContent(minWidth width: CGFloat, minHeight height: CGFloat) -> some View {
+        WindowContentLayout(minimum: CGSize(width: width, height: height)) { self }
     }
 }

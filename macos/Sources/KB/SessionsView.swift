@@ -632,7 +632,8 @@ struct SessionView: View {
                     model.send(answer, in: session)
                     model.userAnswered(session, answer)
                 }
-            })
+            },
+            dismiss: { model.dismissQuestion(session) })
     }
 
     // MARK: Bottom
@@ -1251,8 +1252,12 @@ struct OverviewAskCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Asked you through the overview session", systemImage: "binoculars")
-                .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            HStack(alignment: .top, spacing: 8) {
+                Label("Asked you through the overview session", systemImage: "binoculars")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                DismissQuestionButton { model.dismissQuestion(session) }
+            }
             Text(ask.question).font(.callout).fixedSize(horizontal: false, vertical: true)
             if !ask.options.isEmpty {
                 FlowLayout(spacing: 6) {

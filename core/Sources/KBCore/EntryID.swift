@@ -178,19 +178,21 @@ public enum KBDate {
     }
 
     public static func today(_ date: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
     public static func parse(_ s: String) -> Date? {
-        guard isISODate(s) else { return nil }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: s)
+        guard isISODate(s), let y = Int(s.prefix(4)), let m = Int(s.dropFirst(5).prefix(2)), let d = Int(s.suffix(2)),
+              (1...12).contains(m), (1...31).contains(d) else { return nil }
+        let date = calendar.date(from: DateComponents(year: y, month: m, day: d))
+        return date.flatMap { calendar.component(.day, from: $0) == d ? $0 : nil }
+    }
+
+    /// Gregorian in the time zone in use now, as the formatters these replaced were.
+    private static var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = .current
+        return c
     }
 }

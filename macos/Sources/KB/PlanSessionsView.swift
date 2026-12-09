@@ -390,7 +390,7 @@ struct LinkedConversationRow: View {
                 }
             }
         }
-        .padding(.vertical, 3)
+        .sessionRowSpacing()
     }
 
     private var place: String {
@@ -441,7 +441,7 @@ struct PlanSessionRow: View {
                 }
             }
         }
-
+        .sessionRowSpacing()
     }
 
     private var caption: String {

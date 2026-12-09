@@ -133,6 +133,7 @@ extension MindmillEngine {
             "busy": .bool(s.chat.isBusy), "updated": .number(s.updated.timeIntervalSince1970),
             "count": .number(Double(s.chat.items.count)), "archived": .bool(archived),
             "needsYou": .bool(!archived && s.crewState.needsUser),
+            "questionLeftBehind": .bool(s.questionLeftBehind),
         ]
         if s.space == .plan {
             o["kind"] = .string(s.planKind.rawValue)
@@ -283,6 +284,12 @@ extension MindmillEngine {
             guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.notFound("No such session") }
             sessions.abandon(s)
             return ["abandoned": true]
+        }
+
+        m.register("session.dismissQuestion") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.badParams("id") }
+            return ["dismissed": .bool(sessions.dismissQuestion(s))]
         }
 
         m.register("session.send") { [unowned self] _, p in

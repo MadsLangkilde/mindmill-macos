@@ -18,6 +18,8 @@ public final class BacklogCenter {
     public var brainVerdicts: [String: String] = [:]
     public var brainRunning = false
     @ObservationIgnored public var verdictsURL: URL
+    @ObservationIgnored private var verdictsLoaded = false
+    @ObservationIgnored private var findingMemo: [EntryID: (key: Int, finding: DuplicateFinding)] = [:]
 
     @ObservationIgnored unowned let engine: MindmillEngine
 
@@ -88,9 +90,27 @@ public final class BacklogCenter {
         loadVerdicts()
         let pool = pool()
         let info = scopeInfo
+        // Views ask on every redraw: a proposal is checked again only when it, the pool or the verdicts changed.
+        var stamp = Hasher()
+        stamp.combine(pool)
+        for (k, v) in info.sorted(by: { $0.key < $1.key }) { stamp.combine(k); stamp.combine(v.project); stamp.combine(v.wide) }
+        stamp.combine(brainVerdicts)
+        let poolKey = stamp.finalize()
         var out: [EntryID: DuplicateFinding] = [:]
         for e in proposals {
-            out[e.id] = withBrainVerdict(BacklogDuplicates.check(DuplicateProposal(entry: e), candidates: pool, info: info))
+            let p = DuplicateProposal(entry: e)
+            var h = Hasher()
+            h.combine(poolKey)
+            h.combine(p.id); h.combine(p.scope); h.combine(p.title); h.combine(p.text); h.combine(p.parent)
+            h.combine(p.refs); h.combine(p.related); h.combine(p.dismissed)
+            let key = h.finalize()
+            if let hit = findingMemo[e.id], hit.key == key {
+                out[e.id] = hit.finding
+                continue
+            }
+            let f = withBrainVerdict(BacklogDuplicates.check(p, candidates: pool, info: info))
+            findingMemo[e.id] = (key, f)
+            out[e.id] = f
         }
         return out
     }
@@ -163,6 +183,8 @@ public final class BacklogCenter {
     // MARK: Asking the brain
 
     private func loadVerdicts() {
+        guard !verdictsLoaded else { return }
+        verdictsLoaded = true
         guard brainVerdicts.isEmpty, let data = try? Data(contentsOf: verdictsURL),
               let saved = try? JSONDecoder().decode([String: String].self, from: data) else { return }
         brainVerdicts = saved

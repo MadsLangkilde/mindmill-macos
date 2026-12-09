@@ -325,6 +325,12 @@ public struct KBIndex: Sendable {
         return KBIndex.sorted(entries.values.filter { $0.section == section && shows($0, members: m) })
     }
 
+    /// As `entries(project:section:)`, in no particular order: for counting.
+    public func unsortedEntries(project: String, section: KBSection) -> [KBEntry] {
+        let m = section == .overview ? [project] : members(of: project)
+        return entries.values.filter { $0.section == section && shows($0, members: m) }
+    }
+
     public func count(project: String, section: KBSection) -> Int {
         let m = section == .overview ? [project] : members(of: project)
         return entries.values.reduce(0) { $0 + ($1.section == section && shows($1, members: m) ? 1 : 0) }

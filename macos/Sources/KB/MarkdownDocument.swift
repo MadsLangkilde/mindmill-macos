@@ -9,6 +9,25 @@ struct ChoiceHandler {
     let picked: Set<String>
     let toggle: (String) -> Void
     let choose: (String) -> Void
+    /// Dismisses the question, when it is stuck or no longer worth an answer.
+    var dismiss: (() -> Void)?
+}
+
+/// The cross that dismisses what a session asks: it stops waiting for the user.
+struct DismissQuestionButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Dismiss this question: it no longer waits for you")
+        .accessibilityLabel("Dismiss question")
+    }
 }
 
 /// A Claude reply rendered as a document: headings, lists, code, tables and clickable choices.
@@ -146,6 +165,21 @@ struct ChoicesView: View {
             }
             .padding(.top, 2)
         } else if let handler {
+            HStack(alignment: .top, spacing: 8) {
+                answerable(handler)
+                if let dismiss = handler.dismiss { DismissQuestionButton(action: dismiss) }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(options, id: \.self) { option in
+                    Label { Text(MarkdownDocument.inline(option)) } icon: { Image(systemName: "circle").font(.caption2) }
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func answerable(_ handler: ChoiceHandler) -> some View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(options, id: \.self) { option in
                     let recommended = option.localizedCaseInsensitiveContains("(recommended)")
@@ -187,14 +221,6 @@ struct ChoicesView: View {
                 Text("Or type your own answer below.").font(.caption).foregroundStyle(.tertiary)
             }
             .padding(.top, 2)
-        } else {
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(options, id: \.self) { option in
-                    Label { Text(MarkdownDocument.inline(option)) } icon: { Image(systemName: "circle").font(.caption2) }
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
     }
 }
 

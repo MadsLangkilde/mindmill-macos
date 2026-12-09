@@ -6,18 +6,30 @@ extension AppModel {
     /// Lists select one entry as before, or several with ⌘-click and ⇧-click.
     var entrySelection: Binding<Set<EntryID>> {
         Binding(
-            get: { self.multiSelection.count > 1 ? self.multiSelection : Set([self.selectedEntryID].compactMap { $0 }) },
+            get: {
+                if let click = self.entryClick { return click.value }
+                return self.multiSelection.count > 1 ? self.multiSelection : Set([self.selectedEntryID].compactMap { $0 })
+            },
             set: { new in
-                if new.count <= 1 {
-                    self.multiSelection = []
-                    self.selectEntry(new.first)
-                } else {
-                    self.navigate { [self] in
-                        if self.document?.isNew == true || self.document != nil { self.closeDocument() }
-                        self.multiSelection = new
-                    }
+                self.entryClick = PendingClick(value: new)
+                self.afterRedraw { [self] in
+                    self.entryClick = nil
+                    self.applyEntrySelection(new)
                 }
-            })
+            }
+        )
+    }
+
+    private func applyEntrySelection(_ new: Set<EntryID>) {
+        if new.count <= 1 {
+            set(\.multiSelection, [])
+            selectEntry(new.first)
+        } else {
+            navigate { [self] in
+                if document != nil { closeDocument() }
+                multiSelection = new
+            }
+        }
     }
 
     func selectedEntries(_ ids: Set<EntryID>) -> [KBEntry] {

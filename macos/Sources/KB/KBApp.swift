@@ -132,7 +132,7 @@ struct KBApp: App {
                 .environment(model)
                 .onAppear { delegate.model = model }
                 .onOpenURL { model.handle(url: $0) }
-                .frame(minWidth: 900, minHeight: 520)
+                .windowContent(minWidth: 900, minHeight: 520)
         }
         .defaultSize(width: 1280, height: 800)
         .handlesExternalEvents(matching: ["*"])

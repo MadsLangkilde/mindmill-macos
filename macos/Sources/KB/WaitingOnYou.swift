@@ -185,7 +185,11 @@ private struct WaitingSessionCard: View {
                     Text(place).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Open Session") { model.openSession(waiting) }.fixedSize()
+                HStack(spacing: 8) {
+                    Button("Open Session") { model.openSession(waiting) }
+                    if waiting.chat.denials.isEmpty { DismissQuestionButton { model.dismissQuestion(waiting) } }
+                }
+                .fixedSize()
             }
             if !waiting.chat.denials.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {

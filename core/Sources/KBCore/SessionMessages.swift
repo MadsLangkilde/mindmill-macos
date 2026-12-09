@@ -21,6 +21,12 @@ public struct ChatSender: Equatable, Sendable {
     /// The label for what live voice's voice model hands to a session or says out loud.
     public static let voice = "the voice assistant"
 
+    /// A message with this `from` label is the user's own: typed, said out loud, or sent by someone they share with.
+    public static func isTheUser(_ from: String?) -> Bool {
+        guard let from, !from.isEmpty else { return true }
+        return from == voice || from.hasPrefix("person:")
+    }
+
     /// The label for someone the user shares a factory with, answering one of its sessions.
     public static func person(_ name: String) -> String { "person:" + name }
 

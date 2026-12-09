@@ -67,16 +67,20 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var archivedAt: Date?
     /// Belongs to the item it is about (a follow-up, an idea…) and shows only there, not with the Plan sessions.
     public var attached: Bool?
+    /// Its last question was left behind: the user has written in a session of the same work since.
+    public var questionSettledAt: Date?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
                 messages: [Message] = [], role: SessionRole = .solo, parentID: String? = nil, strategy: String? = nil,
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
-                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil, archivedAt: Date? = nil, attached: Bool? = nil) {
+                limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil, archivedAt: Date? = nil, attached: Bool? = nil,
+                questionSettledAt: Date? = nil) {
         self.keeping = keeping
         self.archivedAt = archivedAt
         self.attached = attached
+        self.questionSettledAt = questionSettledAt
         self.limitStopped = limitStopped
         self.ask = ask
         self.brief = brief
@@ -105,7 +109,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
         case prOutcome
-        case limitStopped, keeping, ask, archivedAt, attached
+        case limitStopped, keeping, ask, archivedAt, attached, questionSettledAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +140,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         ask = try c.decodeIfPresent(Bool.self, forKey: .ask)
         archivedAt = try c.decodeIfPresent(Date.self, forKey: .archivedAt)
         attached = try c.decodeIfPresent(Bool.self, forKey: .attached)
+        questionSettledAt = try c.decodeIfPresent(Date.self, forKey: .questionSettledAt)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.

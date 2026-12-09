@@ -206,6 +206,10 @@ public final class SessionHub {
                       spoken: Bool, from: String?, shown alreadyShown: Bool) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty else { return }
+        if ChatSender.isTheUser(from), !trimmed.hasPrefix("[From ") {
+            settleOverviewAsk(s, answer: display ?? trimmed)
+            settleQuestions(around: s)
+        }
         if let limit = engine.usage.limit {
             // Nothing gets through until the limit resets; then it goes out after the session carries on.
             s.inbox.append((spoken ? SpokenReply.message(text) : text, display ?? trimmed))

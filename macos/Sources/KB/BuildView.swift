@@ -24,9 +24,9 @@ struct ModePicker: View {
     }
 
     private func segment(_ mode: AppMode, title: String, badge: Int) -> some View {
-        let selected = model.mode == mode
+        let selected = model.shownMode == mode
         return Button {
-            model.mode = mode
+            model.clickMode(mode)
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: mode.icon)
@@ -571,7 +571,13 @@ struct CrewSessionRow: View {
                     .help("!\(pr.id) is ready: merge it")
             }
         }
+        .sessionRowSpacing()
     }
+}
+
+extension View {
+    /// The room a session row gets in a list: clear of the section heading above it and of the sessions around it.
+    func sessionRowSpacing() -> some View { padding(.top, 8).padding(.bottom, 5) }
 }
 
 enum RelativeTime {

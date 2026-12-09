@@ -34,12 +34,13 @@ extension MindmillEngine {
     /// A KB section's sidebar badge: what still waits on the user. `needsYou` when it shows prominently (facts that
     /// changed or are proposed, a full inbox).
     public func sidebarBadge(_ section: KBSection, project: String) -> (count: Int, needsYou: Bool) {
-        let changes = factChangeCount(project: project)
-        let proposed = factProposals(project: project).count
-        let total = index.count(project: project, section: section) - (section == .inbox ? changes + proposed : 0)
-        if section == .facts, changes + proposed > 0 { return (changes + proposed, true) }
-        if section == .inbox { return (total, total > 0) }
-        let entries = { self.index.entries(project: project, section: section).filter { !$0.isDraft } }
+        if section == .facts || section == .inbox {
+            let waiting = factChangeCount(project: project) + factProposals(project: project).count
+            if section == .facts { return (waiting, waiting > 0) }
+            let total = index.count(project: project, section: section) - waiting
+            return (total, total > 0)
+        }
+        let entries = { self.index.unsortedEntries(project: project, section: section).filter { !$0.isDraft } }
         switch section {
         case .followups: return (entries().filter { $0.followupStatus == .open }.count, false)
         case .backlog: return (entries().filter { $0.backlogStatus == .proposed }.count, false)

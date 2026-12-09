@@ -102,6 +102,9 @@ final class AppModel {
     var inboxSelection: Set<EntryID> = []
     /// Two or more entries picked in a list (⌘-click, ⇧-click): the detail shows actions for all of them.
     var multiSelection: Set<EntryID> = []
+    var sidebarClick: PendingClick<SidebarItem?>?
+    var entryClick: PendingClick<Set<EntryID>>?
+    var modeClick: AppMode?
     var followupCloseRequest: FollowupCloseRequest?
     var backlogCreateRequest: BacklogCreateRequest?
     var backlogBatchRequest: BacklogBatchRequest?
@@ -664,19 +667,25 @@ final class AppModel {
     }
 
     func selectSidebar(_ item: SidebarItem?) {
-        mode = .plan
-        multiSelection = []
+        // Only what changes is written: every write redraws whatever reads it, changed or not.
+        set(\.mode, .plan)
+        set(\.multiSelection, [])
         guard item != sidebarSelection else { return }
         navigate { [self] in
             sidebarSelection = item
-            todaySelection = nil
-            selectedWorkItem = nil
-        showProposedBacklog = false
-        showProposedFacts = false
-            showLooseTasks = false
+            set(\.todaySelection, nil)
+            set(\.selectedWorkItem, nil)
+            set(\.showProposedBacklog, false)
+            set(\.showProposedFacts, false)
+            set(\.showLooseTasks, false)
             closeDocument()
             autoSelectOverview()
         }
+    }
+
+    /// Writes `value` only when it differs: an observed property redraws its readers on every write.
+    func set<T: Equatable>(_ key: ReferenceWritableKeyPath<AppModel, T>, _ value: T) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
     }
 
     private func autoSelectOverview() {
@@ -706,13 +715,13 @@ final class AppModel {
     func openNow(_ id: EntryID) {
         do {
             document = try KBStore.load(id, root: rootURL)
-            selectedEntryID = id
-            selectedWorkItem = nil
-        showProposedBacklog = false
-        showProposedFacts = false
-            showLooseTasks = false
-            diskConflict = nil
-            isEditing = document?.isDraft ?? false
+            set(\.selectedEntryID, id)
+            set(\.selectedWorkItem, nil)
+            set(\.showProposedBacklog, false)
+            set(\.showProposedFacts, false)
+            set(\.showLooseTasks, false)
+            set(\.diskConflict, nil)
+            set(\.isEditing, document?.isDraft ?? false)
         } catch {
             errorMessage = "Could not open \(id.rawValue): \(error.localizedDescription)"
         }
@@ -787,10 +796,10 @@ final class AppModel {
     }
 
     func closeDocument() {
-        document = nil
-        selectedEntryID = nil
-        diskConflict = nil
-        isEditing = false
+        if document != nil { document = nil }
+        set(\.selectedEntryID, nil)
+        set(\.diskConflict, nil)
+        set(\.isEditing, false)
     }
 
     // MARK: Editing

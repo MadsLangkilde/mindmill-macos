@@ -48,8 +48,9 @@ public struct OverviewAsk: Equatable, Sendable {
             .filter { !$0.isEmpty }
     }
 
-    /// What the overview session is told when the user answered in the session instead.
+    /// What the overview session is told when the user wrote in the session after it asked: an answer, or a later
+    /// turn that leaves the question behind.
     public func answeredNote(sessionTitle: String, answer: String) -> String {
-        "The user answered “\(question)” from “\(sessionTitle)” directly in that session: \(answer). Drop your question about it, in one line and without a choices block."
+        "The user has replied in “\(sessionTitle)” since it asked “\(question)”: \(answer). That settles it there: drop your question about it, in one line and without a choices block."
     }
 }

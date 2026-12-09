@@ -511,4 +511,79 @@ import Testing
         hub.execute(.send(to: overseer.id, text: "Part 1 done.", from: s.id))
         #expect(s.overviewAsk == nil)
     }
+
+    @Test func writingInTheSessionSettlesWhatItAskedTheOverview() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let overseer = hub.ensureOverseer()
+        let s = hub.newSession(title: "Buttons", project: "alpha", show: false, space: .build)
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Which style? Options: (1) A (2) B (3) C", from: s.id))
+        hub.send("Neither: make them rounder", in: s, from: ChatSender.app)
+        #expect(s.overviewAsk != nil)
+        hub.send("Neither: make them rounder", in: s)
+        #expect(s.overviewAsk == nil)
+        #expect(s.crewState != .waiting)
+
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Rounder still?", from: s.id))
+        hub.deliver("Carry on with the icons.", to: s, from: "the factory")
+        #expect(s.overviewAsk != nil)
+
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Ship it?", from: s.id))
+        hub.send("yes", in: s, from: ChatSender.voice)
+        #expect(s.overviewAsk == nil)
+    }
+
+    @Test func aQuestionLeftBehindInTheLeadNoLongerWaits() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let lead = hub.newSession(title: "Icons", project: "alpha", role: .lead, show: false, space: .build)
+        let member = hub.newSession(title: "Icons: buttons", project: "alpha", role: .member, parentID: lead.id, show: false, space: .build)
+        lead.chat.items.append(.init(role: .assistant, text: "Which style?\n\n```choices\nA\nB\nC\n```", at: Date().addingTimeInterval(-60)))
+        #expect(lead.crewState == .waiting)
+        #expect(lead.waitingChoices != nil)
+
+        hub.send("Neither: rounder, like the sketch", in: member)
+        #expect(lead.crewState != .waiting)
+        #expect(lead.waitingChoices == nil)
+        #expect(lead.questionLeftBehind)
+        #expect(WorkSession(record: lead.record).questionSettledAt == lead.questionSettledAt)
+
+        lead.chat.items.append(.init(role: .assistant, text: "Ship it?\n\n```choices\nYes\nNo\n```"))
+        #expect(lead.crewState == .waiting)
+        #expect(!lead.questionLeftBehind)
+    }
+
+    @Test func theOverviewsQuestionAboutASessionIsLeftBehindWhenTheUserWritesThere() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let overseer = hub.ensureOverseer()
+        let s = hub.newSession(title: "Icons", project: "alpha", show: false, space: .build)
+        let other = hub.newSession(title: "Docs", project: "alpha", show: false, space: .build)
+        let past = Date().addingTimeInterval(-60)
+        overseer.chat.items.append(.init(role: .user, text: "✉ Icons\nDone the drafts.", at: past))
+        overseer.chat.items.append(.init(role: .assistant, text: "Icons asks: A, B or C?\n\n```choices\nA\nB\nC\n```", at: past))
+        hub.send("hello", in: other)
+        #expect(overseer.crewState == .waiting)
+        hub.send("B, but rounder", in: s)
+        #expect(overseer.crewState != .waiting)
+    }
+
+    @Test func aStuckQuestionCanBeDismissed() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(title: "Icons", project: "alpha", show: false, space: .build)
+        s.chat.items.append(.init(role: .assistant, text: "Which?\n\n```choices\nA\nB\n```", at: Date().addingTimeInterval(-60)))
+        #expect(s.crewState == .waiting)
+        let c = RemoteClient(FakeConnection())
+        let r = try await engine.call("session.dismissQuestion", ["id": .string(s.id)], from: c)
+        #expect(r["dismissed"]?.bool == true)
+        #expect(s.crewState != .waiting && s.waitingChoices == nil && s.questionLeftBehind)
+        #expect(try await engine.call("session.dismissQuestion", ["id": .string(s.id)], from: c)["dismissed"]?.bool == false)
+
+        let overseer = hub.ensureOverseer()
+        hub.execute(.send(to: overseer.id, text: "NEEDS: Go on?", from: s.id))
+        #expect(s.crewState == .waiting)
+        #expect(hub.dismissQuestion(s))
+        #expect(s.overviewAsk == nil && s.crewState != .waiting)
+    }
 }

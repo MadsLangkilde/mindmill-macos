@@ -383,11 +383,12 @@ struct RemindersRow: View {
     @Environment(\.kbTheme) private var theme
 
     var body: some View {
-        let selected = model.sidebarSelection == .reminders
-        let due = model.dueReminders.count
-        let proposed = model.proposedReminders.count
+        let selected = model.sidebarListSelection == .reminders
+        let today = KBDate.today()
+        let due = model.reminders.filter { $0.isDue(today: today) }
+        let proposed = model.reminders.count { $0.status == .proposed }
         Button {
-            model.selectSidebar(.reminders)
+            model.clickSidebar(.reminders)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "bell")
@@ -403,10 +404,10 @@ struct RemindersRow: View {
                         .font(.caption)
                         .foregroundStyle(selected ? Color.white.opacity(0.9) : .purple)
                 }
-                if due > 0 {
-                    Text("\(due)")
+                if !due.isEmpty {
+                    Text("\(due.count)")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(selected ? Color.white.opacity(0.9) : model.reminders.contains { $0.isOverdue() } ? .red : .secondary)
+                        .foregroundStyle(selected ? Color.white.opacity(0.9) : due.contains { $0.isOverdue(today: today) } ? .red : .secondary)
                 }
             }
             .padding(.horizontal, 10)

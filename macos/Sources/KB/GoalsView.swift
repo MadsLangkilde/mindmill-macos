@@ -77,9 +77,9 @@ struct GoalsRow: View {
     @Environment(\.kbTheme) private var theme
 
     var body: some View {
-        let selected = model.sidebarSelection == .goals
+        let selected = model.sidebarListSelection == .goals
         Button {
-            model.selectSidebar(.goals)
+            model.clickSidebar(.goals)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "mountain.2")

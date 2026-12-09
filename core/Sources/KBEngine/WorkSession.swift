@@ -30,6 +30,9 @@ public final class WorkSession: Identifiable {
     public var archivedAt: Date?
     /// Shown with the item it is about rather than with the Plan sessions, until the user saves it there.
     public var attached = false
+    /// A question asked at or before this was left behind: the user wrote in its lead, a member or the session the
+    /// overview session asked about, and that work has moved on.
+    public var questionSettledAt: Date?
     public var researchOffered: Bool
     /// What the user asked for when starting it, pinned at the top of the session instead of shown as a message.
     public var brief: String?
@@ -102,6 +105,7 @@ public final class WorkSession: Identifiable {
         archived = record.archived
         archivedAt = record.archivedAt
         attached = record.attached ?? false
+        questionSettledAt = record.questionSettledAt
         researchOffered = record.researchOffered ?? false
         brief = record.brief
         folders = record.folders ?? []
@@ -137,13 +141,32 @@ public final class WorkSession: Identifiable {
                       strategyOffered: strategyOffered, space: space, archived: archived,
                       researchOffered: researchOffered ? true : nil, brief: brief,
                       folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping,
-                      ask: ask ? true : nil, archivedAt: archivedAt, attached: attached ? true : nil)
+                      ask: ask ? true : nil, archivedAt: archivedAt, attached: attached ? true : nil,
+                      questionSettledAt: questionSettledAt)
+    }
+
+    func isSettled(_ item: ClaudeChat.Item) -> Bool {
+        guard let settled = questionSettledAt else { return false }
+        return (item.at ?? .distantPast) <= settled
+    }
+
+    /// Its last message is a question the user has left behind in a session of the same work: not one to answer.
+    public var questionLeftBehind: Bool {
+        guard let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant else { return false }
+        return isSettled(last)
+    }
+
+    /// The last question it asks, while it waits for the answer: the last message, from Claude, and not left behind.
+    public var openQuestion: ClaudeChat.Item? {
+        guard let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant,
+              !isSettled(last), OpenQuestion.waitsOnUser(last.text) else { return nil }
+        return last
     }
 
     /// The last assistant message, when the conversation is waiting on the user.
     public var waitingChoices: (itemID: UUID, multi: Bool, options: [String])? {
         guard !chat.isBusy, let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }),
-              last.role == .assistant, let c = MarkdownBlocks.trailingChoices(last.text) else { return nil }
+              last.role == .assistant, !isSettled(last), let c = MarkdownBlocks.trailingChoices(last.text) else { return nil }
         return (last.id, c.multi, c.options)
     }
 
@@ -155,7 +178,7 @@ public final class WorkSession: Identifiable {
         // The same rule as `waitingChoices` and the phones: an error or a note after the question means it isn't the
         // thing on screen to answer any more.
         if let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant,
-           OpenQuestion.waitsOnUser(last.text) {
+           !isSettled(last), OpenQuestion.waitsOnUser(last.text) {
             return .waiting
         }
         return chat.isRunning ? .idle : .stopped

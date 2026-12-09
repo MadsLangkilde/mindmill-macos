@@ -293,7 +293,7 @@ struct SidebarView: View {
             GoalsRow()
             Divider()
             if let project = model.project {
-                List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectSidebar($0) })) {
+                List(selection: Binding(get: { model.sidebarListSelection }, set: { model.clickSidebar($0) })) {
                     ProjectSidebarRow(project: project)
                     item("sessions", project: project.id)
                     if model.hasOverview(project: project.id) {
@@ -409,11 +409,11 @@ struct TodayRow: View {
     @Environment(\.kbTheme) private var theme
 
     var body: some View {
-        let selected = model.sidebarSelection == .today
+        let selected = model.sidebarListSelection == .today
         let plan = model.dailyPlan
         let open = plan?.today.filter { $0.done == false && !$0.notRelevant && model.todayShows($0) }.count ?? 0
         Button {
-            model.selectSidebar(.today)
+            model.clickSidebar(.today)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "sun.max")

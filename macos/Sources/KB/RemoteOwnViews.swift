@@ -57,7 +57,7 @@ struct RemoteSessionRow: View {
             if session.busy { ProgressView().controlSize(.mini) }
         }
         .padding(.leading, session.lead == nil ? 0 : 22)
-        .padding(.vertical, 2)
+        .sessionRowSpacing()
     }
 }
 

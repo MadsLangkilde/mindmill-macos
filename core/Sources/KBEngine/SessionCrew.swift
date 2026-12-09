@@ -229,6 +229,60 @@ extension SessionHub {
         remoteChanged(s)
     }
 
+    /// Whatever the user writes in a session settles what it asked through the overview session, even when it
+    /// answers a later question: the question isn't left waiting once the session has moved on.
+    func settleOverviewAsk(_ s: WorkSession, answer: String) {
+        guard let ask = s.overviewAsk, s.role != .overseer else { return }
+        s.overviewAsk = nil
+        if let o = overseer { deliver(ask.answeredNote(sessionTitle: s.title, answer: answer), to: o, from: ChatSender.app) }
+        crewChanged()
+        remoteChanged(s)
+    }
+
+    /// The user wrote in `s`: a question still open in its lead or its members, or the overview session's question
+    /// about it, is left behind, so it no longer waits for the user. A new question waits again.
+    func settleQuestions(around s: WorkSession) {
+        var around = members(of: s)
+        if s.role == .member, let lead = s.parentID.flatMap(session) { around.append(lead) }
+        if let o = overseer, o !== s, overseerAsks(o, about: s) { around.append(o) }
+        let now = Date()
+        for r in around where r !== s && r.overviewAsk == nil {
+            guard let q = r.openQuestion ?? r.waitingChoices.flatMap({ w in r.chat.items.first { $0.id == w.itemID } }) else { continue }
+            r.questionSettledAt = max(now, q.at ?? now)
+            remoteChanged(r)
+        }
+        if !around.isEmpty { crewChanged() }
+    }
+
+    /// The user dismissed what `s` asks, stuck or no longer worth an answer: it stops waiting, and the overview session
+    /// drops its copy. A new question waits again. False when nothing was waiting.
+    @discardableResult
+    public func dismissQuestion(_ s: WorkSession) -> Bool {
+        if let ask = s.overviewAsk {
+            s.overviewAsk = nil
+            if let o = overseer {
+                deliver("The user dismissed the question “\(ask.question)” from “\(s.title)”: it needs no answer. Drop yours about it, in one line and without a choices block.",
+                        to: o, from: ChatSender.app)
+            }
+        } else {
+            guard let q = s.openQuestion ?? s.waitingChoices.flatMap({ w in s.chat.items.first { $0.id == w.itemID } }) else { return false }
+            s.questionSettledAt = max(Date(), q.at ?? Date())
+        }
+        save()
+        crewChanged()
+        remoteChanged(s)
+        return true
+    }
+
+    /// Whether the overview session's open question came after something `s` told it, and nothing from another
+    /// session came between.
+    private func overseerAsks(_ o: WorkSession, about s: WorkSession) -> Bool {
+        guard let q = o.openQuestion, let qi = o.chat.items.lastIndex(where: { $0.id == q.id }) else { return false }
+        let before = o.chat.items[..<qi].last { $0.role == .user }
+        guard let before, let label = before.from ?? CrewMessage.split(before.text)?.from else { return false }
+        return label == senderLabel(s.id)
+    }
+
     /// The user's message to a session from the overview: sent now, or after the running turn.
     public func message(_ s: WorkSession, _ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
