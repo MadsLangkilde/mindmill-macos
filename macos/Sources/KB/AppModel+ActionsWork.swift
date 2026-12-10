@@ -32,9 +32,17 @@ extension AppModel {
             guard let item = implementable(id, scope: scope) ?? trackerItems(scope: scope).first(where: { $0.id == id })?.asMyWork
             else { throw ActionError("I can't find work item \(id) in \(scope)'s backlog.") }
             let strategy = try p["strategy"]?.string.map { try strategyParam($0) }
-            let mode: ImplementMode = p["mode"]?.string == "fast" ? .fast : .guided
-            beginImplement(item, mode: mode, strategy: strategy, show: false)
+            beginImplement(item, pace: ImplementPace(param: p["mode"]?.string) ?? engine.sessions.defaultPace(item), strategy: strategy, show: false)
             return ActionResult("Started \(id) in a Build session.")
+        }
+
+        a.register("workitem.session") { [unowned self] p in
+            let scope = try scopeParam(p)
+            guard let id = Self.intParam(p["id"]) else { throw ActionError("Which work item?") }
+            guard let item = implementable(id, scope: scope) ?? trackerItems(scope: scope).first(where: { $0.id == id })?.asMyWork
+            else { throw ActionError("I can't find work item \(id) in \(scope)'s backlog.") }
+            let s = engine.sessions.openItem(item)
+            return ActionResult("Opened a Build session for \(id).", data: ["session": .string(s.id)])
         }
 
         a.register("workitem.tags.align") { [unowned self] p in

@@ -252,6 +252,20 @@ struct BuildSidebar: View {
 
     @AppStorage("buildCollapsedScopes") private var collapsedScopesRaw = ""
 
+    /// A session picked from elsewhere, such as one just started from My Work: open the section it is in, and its lead
+    /// when it works under one, so it shows.
+    private func reveal(_ id: String?) {
+        guard let id, let s = model.session(id) else { return }
+        if model.archivedBuildSessions.contains(where: { $0.id == id }) {
+            showArchived = true
+        } else if model.questionBuildSessions.contains(where: { $0.id == id }) {
+            showQuestions = true
+        } else {
+            scopeExpanded(s.project).wrappedValue = true
+        }
+        if let lead = s.parentID, collapsed.contains(lead) { toggle(lead) }
+    }
+
     private func scopeExpanded(_ scope: String?) -> Binding<Bool> {
         let key = scope ?? "-"
         return Binding(
@@ -292,10 +306,10 @@ struct BuildSidebar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .runningRow(model.isWorking(s))
+        .runningRow(model.isWorking(s), id: s.id)
         .tag(s.id).crewContextMenu(s)
         ForEach(members.filter { !folded || $0.crewState.needsUser }) { m in
-            CrewSessionRow(session: m, showScope: false).padding(.leading, 30).runningRow(model.isWorking(m)).tag(m.id).crewContextMenu(m)
+            CrewSessionRow(session: m, showScope: false).padding(.leading, 30).runningRow(model.isWorking(m), id: m.id).tag(m.id).crewContextMenu(m)
         }
     }
 
@@ -320,24 +334,25 @@ struct BuildSidebar: View {
         let rows = rowIDs(factories: factories, top: top, archived: archived)
         return VStack(spacing: 0) {
             ListSearchField(key: .buildSessions, prompt: "Search sessions")
+            ScrollViewReader { proxy in
             List(selection: Binding(get: { model.buildSelection ?? Self.overviewTag },
                                     set: { new in
                                         guard model.clickedSession(new) else { return }
                                         picked(new)
                                         model.buildSelection = new == Self.overviewTag ? nil : new
                                     })) {
-                overviewRow.tag(Self.overviewTag)
+                overviewRow.sidebarRow(selected: model.buildSelection == nil).tag(Self.overviewTag)
                 if model.factories.isEmpty {
-                    FactorySidebarRow().tag(AppModel.factoryTag)
+                    FactorySidebarRow().sidebarRow(selected: model.buildSelection == AppModel.factoryTag).tag(AppModel.factoryTag)
                 }
-                if query.isEmpty { TestSidebarRow().tag(AppModel.testTag) }
-                if query.isEmpty { ReadySidebarRow().tag(AppModel.readyTag) }
+                if query.isEmpty { TestSidebarRow().sidebarRow(selected: model.buildSelection == AppModel.testTag).tag(AppModel.testTag) }
+                if query.isEmpty { ReadySidebarRow().sidebarRow(selected: model.buildSelection == AppModel.readyTag).tag(AppModel.readyTag) }
                 if query.isEmpty, !factories.isEmpty {
                     Section {
                         ForEach(factories) { f in
-                            FactoryListRow(factory: f).tag(AppModel.factoryTag + f.id)
+                            FactoryListRow(factory: f).sidebarRow(selected: model.buildSelection == AppModel.factoryTag + f.id).tag(AppModel.factoryTag + f.id)
                             ForEach(model.engine.factories.sessions(about: f.id)) { s in
-                                CrewSessionRow(session: s, showScope: false).padding(.leading, 18).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
+                                CrewSessionRow(session: s, showScope: false).padding(.leading, 18).runningRow(model.isWorking(s), id: s.id).tag(s.id).crewContextMenu(s)
                             }
                         }
                     } header: {
@@ -348,6 +363,7 @@ struct BuildSidebar: View {
                                 model.factoryEditor = FactoryEditRequest(factoryID: nil)
                             }
                         }
+                        .sessionHeaderSpacing()
                     }
                 }
                 if !query.isEmpty {
@@ -358,9 +374,9 @@ struct BuildSidebar: View {
                     }
                     ForEach(ScopeSections.split(found, order: model.index.projects.map(\.id)) { $0.project }, id: \.scope) { section in
                         Section {
-                            ForEach(section.items) { s in CrewSessionRow(session: s, showScope: false).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s) }
+                            ForEach(section.items) { s in CrewSessionRow(session: s, showScope: false).runningRow(model.isWorking(s), id: s.id).tag(s.id).crewContextMenu(s) }
                         } header: {
-                            ScopeSectionHeader(scope: section.scope, sessions: section.items, found: true)
+                            ScopeSectionHeader(scope: section.scope, sessions: section.items, found: true).sessionHeaderSpacing()
                         }
                     }
                 } else if !model.buildStatusKnown {
@@ -387,7 +403,7 @@ struct BuildSidebar: View {
                         }
                     }
                     ForEach(ScopeSections.split(top, order: model.index.projects.map(\.id)) { $0.project }, id: \.scope) { section in
-                        FoldableSection(isExpanded: scopeExpanded(section.scope)) {
+                        FoldableSection(isExpanded: scopeExpanded(section.scope), headerSpacing: true) {
                             ForEach(section.items) { s in sessionRows(s) }
                         } header: {
                             ScopeSectionHeader(scope: section.scope, sessions: section.items)
@@ -395,9 +411,9 @@ struct BuildSidebar: View {
                     }
                     let questions = model.questionBuildSessions.filter { inScope($0.project) }
                     if !questions.isEmpty {
-                        FoldableSection(isExpanded: $showQuestions) {
+                        FoldableSection(isExpanded: $showQuestions, headerSpacing: true) {
                             ForEach(questions) { s in
-                                CrewSessionRow(session: s).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
+                                CrewSessionRow(session: s).runningRow(model.isWorking(s), id: s.id).tag(s.id).crewContextMenu(s)
                             }
                         } header: {
                             Text("Questions · \(questions.count)")
@@ -405,9 +421,9 @@ struct BuildSidebar: View {
                         }
                     }
                     if !archived.isEmpty {
-                        FoldableSection(isExpanded: $showArchived) {
+                        FoldableSection(isExpanded: $showArchived, headerSpacing: true) {
                             ForEach(archived) { s in
-                                CrewSessionRow(session: s).runningRow(model.isWorking(s)).tag(s.id).crewContextMenu(s)
+                                CrewSessionRow(session: s).runningRow(model.isWorking(s), id: s.id).tag(s.id).crewContextMenu(s)
                             }
                         } header: {
                             Text("Archived · \(archived.count)")
@@ -421,6 +437,12 @@ struct BuildSidebar: View {
                 model.refreshPullRequests()
                 model.refreshMyWork()
                 model.refreshDonePRs()
+            }
+            .onChange(of: model.buildSelection) { _, new in
+                reveal(new)
+                guard let new, model.session(new) != nil else { return }
+                DispatchQueue.main.async { withAnimation(.smooth) { proxy.scrollTo(new) } }
+            }
             }
             Divider()
             HStack {
@@ -577,7 +599,9 @@ struct CrewSessionRow: View {
 
 extension View {
     /// The room a session row gets in a list: clear of the section heading above it and of the sessions around it.
-    func sessionRowSpacing() -> some View { padding(.top, 8).padding(.bottom, 5) }
+    func sessionRowSpacing() -> some View { padding(.vertical, 4) }
+    /// The room under a session list's section heading, so it stands clear of the first row.
+    func sessionHeaderSpacing() -> some View { padding(.bottom, 8) }
 }
 
 enum RelativeTime {

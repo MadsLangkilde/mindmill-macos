@@ -414,6 +414,19 @@ class ChangeReportTest(KbTestCase):
         r = self.cli("hook", "prompt", stdin="not json")
         self.assertEqual(r.returncode, 0)
 
+    def test_a_mindmill_session_starts_claude_sessions_through_the_app(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": 'cd ../ios && claude -p "implement the spec"'}}
+        self.assertEqual(self.cli("hook", "pre-tool", stdin=json.dumps(payload)).stdout.strip(), "")
+        self.env["KB_SESSION_ID"] = "s1"
+        out = json.loads(self.cli("hook", "pre-tool", stdin=json.dumps(payload)).stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("kb crew start --under me", out["permissionDecisionReason"])
+        for allowed in ("claude mcp list", "claude --version", 'KB_ALLOW_CLAUDE=1 claude -p "sum up"', "git log | grep claude"):
+            r = self.cli("hook", "pre-tool", stdin=json.dumps({"tool_name": "Bash", "tool_input": {"command": allowed}}))
+            self.assertEqual(r.stdout.strip(), "", allowed)
+        for spawn in ("claude", "nohup claude --resume x &", "out=$(claude -p hi)", "FOO=1 /opt/bin/claude -c"):
+            self.assertTrue(kb.spawns_claude(spawn), spawn)
+
 
 class InboxTest(KbTestCase):
     def test_approve_moves_into_section_strips_fields_and_supersedes(self):

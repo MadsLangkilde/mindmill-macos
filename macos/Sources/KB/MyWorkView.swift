@@ -3,12 +3,9 @@ import KBCore
 import KBEngine
 import SwiftUI
 
-/// How "Implement" starts: with questions along the way, or straight through to a pull request.
-enum ImplementMode: String, CaseIterable {
-    case guided, fast
-
-    var title: String { self == .guided ? "Implement" : "Implement Fast" }
-    var skill: String { self == .guided ? "implement" : "implement-fast" }
+extension ImplementPace {
+    /// The repo's own skill for this pace, when it has one.
+    var skill: String { self == .fast ? "implement-fast" : "implement" }
 }
 
 extension AppModel {
@@ -25,8 +22,8 @@ extension AppModel {
         implementRequest = ImplementRequest(item: item, show: show)
     }
 
-    func beginImplement(_ item: MyWork.Item, mode: ImplementMode, strategy: Strategy?, show: Bool) {
-        engine.sessions.beginImplement(item, fast: mode == .fast, strategy: strategy, show: show)
+    func beginImplement(_ item: MyWork.Item, pace: ImplementPace, strategy: Strategy?, show: Bool) {
+        engine.sessions.beginImplement(item, pace: pace, strategy: strategy, show: show)
     }
 
     @discardableResult
@@ -35,6 +32,8 @@ extension AppModel {
     }
 
     func continueItem(_ item: MyWork.Item) { engine.sessions.continueItem(item) }
+
+    func openItem(_ item: MyWork.Item) { engine.sessions.openItem(item) }
 
     func startReview(_ r: MyWork.Review) { engine.sessions.startReview(r) }
 
@@ -153,13 +152,17 @@ struct MyWorkView: View {
 
     private var query: String { model.listQuery(.myWork) }
 
+    /// Work started from here leaves the list: its session in Build's sidebar carries it on. In PR keeps its items for
+    /// their pull requests.
     private func items(_ work: MyWork, _ stage: MyWork.Stage, currentSprintOnly: Bool) -> [MyWork.Item] {
         let all = work.items(stage, currentSprintOnly: currentSprintOnly)
+            .filter { stage == .inPR || model.sessions(forKey: $0.sessionKey).isEmpty }
         return query.isEmpty ? all : all.filter { $0.matches(query) }
     }
 
     private func reviews(_ work: MyWork) -> [MyWork.Review] {
-        query.isEmpty ? work.reviews : work.reviews.filter { $0.matches(query) }
+        let open = work.reviews.filter { model.sessions(forKey: $0.sessionKey).isEmpty }
+        return query.isEmpty ? open : open.filter { $0.matches(query) }
     }
 
     private var donePRs: [CompletedPRs.PR] {
@@ -407,11 +410,16 @@ struct WorkItemRow: View {
         } action: {
             if let session {
                 ImplementingButton(session: session, pr: item.prs.lazy.compactMap { model.pullRequests?.pr($0.id) }.first, start: item.start)
-            } else if item.stage == .notStarted {
-                ImplementButton(item: item, show: true)
             } else {
-                Button("Continue") { model.continueItem(item) }
-                    .help("Open a session that finds the branch and PR and tells you where it stands")
+                ChipRow(spacing: 8) {
+                    if item.stage == .notStarted {
+                        ImplementButton(item: item, show: true)
+                    } else {
+                        Button("Continue") { model.continueItem(item) }
+                            .help("Open a session that finds the branch and PR and tells you where it stands")
+                    }
+                    OpenItemSessionButton(item: item)
+                }
             }
         }
         .padding(12)
@@ -427,7 +435,10 @@ struct WorkItemRow: View {
                 NSPasteboard.general.setString(String(item.id), forType: .string)
             }
             Divider()
-            if session == nil { Button(item.start.button) { model.startImplement(item, show: true) } }
+            if session == nil {
+                Button(item.start.button) { model.startImplement(item, show: true) }
+                Button("Open Session") { model.openItem(item) }
+            }
             Button("Continue in a New Session") { model.continueItem(item) }
             if let s = session {
                 Divider()
@@ -456,6 +467,18 @@ struct ImplementButton: View {
                       ? "A spike: \(Brain.name) investigates, writes the findings on the work item and suggests what follows, without a pull request"
                       : "Choose the pace and the strategy, then start")
         }
+    }
+}
+
+/// A Build session on the work item with nothing sent yet, for the user to start it their own way.
+struct OpenItemSessionButton: View {
+    @Environment(AppModel.self) private var model
+    let item: MyWork.Item
+
+    var body: some View {
+        Button { model.openItem(item) } label: { Label("Open Session", systemImage: "bubble.left") }
+            .fixedSize()
+            .help("Open a Build session for it without a first message, and write your own")
     }
 }
 
@@ -502,9 +525,8 @@ struct SessionLinkButton: View {
             model.openSession(session)
         } label: {
             HStack(spacing: 6) {
-                StateDot(state: state)
-                Text(state == .working ? (session.chat.activity.map { String($0.prefix(28)) } ?? "Working") : state.label)
-                    .lineLimit(1)
+                if state != .working { StateDot(state: state) }
+                Text(state == .working ? "Working" : state.label).lineLimit(1)
                 Image(systemName: "chevron.right").font(.caption2)
             }
         }
@@ -562,12 +584,13 @@ struct ImplementSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let request: ImplementRequest
-    @State private var mode: ImplementMode = .guided
+    @State private var mode: ImplementPace = .guided
+    @State private var entry = ProjectEntryPoints()
     @State private var way = ImplementWay.oneSession
     @State private var details: StrategySlug?
     @State private var editing: StrategyEditorRequest?
     @State private var deleting: Strategy?
-    @AppStorage("implementMode") private var lastMode = ImplementMode.guided.rawValue
+    @AppStorage("implementMode") private var lastMode = ImplementPace.guided.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -579,13 +602,18 @@ struct ImplementSheet: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Pace").font(.headline)
-                    Picker("Pace", selection: $mode) {
-                        Text("Ask me along the way").tag(ImplementMode.guided)
-                        Text("Fast, straight to a PR").tag(ImplementMode.fast)
+                    Text("How to start").font(.headline)
+                    Picker("How to start", selection: $mode) {
+                        Text("Look at the project first, then ask me how to start").tag(ImplementPace.ask)
+                        Text("Implement, asking me along the way").tag(ImplementPace.guided)
+                        Text("Implement fast, straight to a PR").tag(ImplementPace.fast)
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.radioGroup)
                     .labelsHidden()
+                    if entry.asksHowToStart {
+                        Text(entryNote)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Text("Strategy").font(.headline)
@@ -617,7 +645,8 @@ struct ImplementSheet: View {
         .padding(22)
         .frame(width: 560)
         .onAppear {
-            mode = ImplementMode(rawValue: lastMode) ?? .guided
+            entry = model.engine.sessions.entryPoints(project: request.item.project)
+            mode = entry.asksHowToStart ? .ask : ImplementPace(rawValue: lastMode) ?? .guided
             let last = UserDefaults.standard.string(forKey: ImplementWay.lastKey)
             way = last.flatMap { l in l == ImplementWay.oneSession || model.strategies.contains { $0.slug == l } ? l : nil }
                 ?? ImplementWay.oneSession
@@ -635,6 +664,15 @@ struct ImplementSheet: View {
         } message: {
             Text("Sessions already using it keep their instructions.")
         }
+    }
+
+    /// Why asking first is picked: what the project has of its own.
+    private var entryNote: String {
+        var has: [String] = []
+        if !entry.skills.isEmpty { has.append("its own skills (" + entry.skills.map(\.name).joined(separator: ", ") + ")") }
+        if !entry.commands.isEmpty { has.append("commands (" + entry.commands.map { "/" + $0 }.joined(separator: ", ") + ")") }
+        if entry.startsSessions { has.append("instructions that start sessions of their own") }
+        return "This project has " + has.joined(separator: ", ") + ", so \(Brain.name) reads it first and offers you the ways to start. Sessions it starts show under it."
     }
 
     private func card(_ st: Strategy?) -> some View {
@@ -682,9 +720,10 @@ struct ImplementSheet: View {
 
     private func start() {
         UserDefaults.standard.set(way, forKey: ImplementWay.lastKey)
-        lastMode = mode.rawValue
+        if mode != .ask { lastMode = mode.rawValue }
         if request.assignToMe { model.assignToMe(request.item.id, scope: request.item.project) }
-        model.beginImplement(request.item, mode: mode, strategy: model.strategies.first { $0.slug == way }, show: request.show)
+        model.beginImplement(request.item, pace: request.item.start == .implement ? mode : .guided,
+                             strategy: model.strategies.first { $0.slug == way }, show: request.show)
         dismiss()
     }
 }

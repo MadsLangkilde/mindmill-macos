@@ -191,7 +191,15 @@ private struct WaitingSessionCard: View {
                 }
                 .fixedSize()
             }
-            if !waiting.chat.denials.isEmpty {
+            if waiting.archiveAsk {
+                HStack(spacing: 8) {
+                    Text("Asks to be archived").font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Keep It Open") { model.engine.sessions.answerArchiveAsk(waiting, archive: false) }
+                    Button("Archive") { model.engine.sessions.answerArchiveAsk(waiting, archive: true) }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if !waiting.chat.denials.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(Brain.name) wasn't allowed to run:").font(.caption.weight(.medium))
                     ForEach(waiting.chat.denials, id: \.self) { d in

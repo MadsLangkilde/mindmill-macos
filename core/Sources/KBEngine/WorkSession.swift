@@ -33,6 +33,10 @@ public final class WorkSession: Identifiable {
     /// A question asked at or before this was left behind: the user wrote in its lead, a member or the session the
     /// overview session asked about, and that work has moved on.
     public var questionSettledAt: Date?
+    /// When each question the user dismissed was asked.
+    public var dismissedQuestions: [Date] = []
+    /// It asked to be archived without the user saying so: the app asks the user, with Archive and Keep It Open.
+    public var archiveAsk = false
     public var researchOffered: Bool
     /// What the user asked for when starting it, pinned at the top of the session instead of shown as a message.
     public var brief: String?
@@ -106,6 +110,8 @@ public final class WorkSession: Identifiable {
         archivedAt = record.archivedAt
         attached = record.attached ?? false
         questionSettledAt = record.questionSettledAt
+        dismissedQuestions = record.dismissedQuestions ?? []
+        archiveAsk = record.archiveAsk ?? false
         researchOffered = record.researchOffered ?? false
         brief = record.brief
         folders = record.folders ?? []
@@ -142,7 +148,14 @@ public final class WorkSession: Identifiable {
                       researchOffered: researchOffered ? true : nil, brief: brief,
                       folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping,
                       ask: ask ? true : nil, archivedAt: archivedAt, attached: attached ? true : nil,
-                      questionSettledAt: questionSettledAt)
+                      questionSettledAt: questionSettledAt, dismissedQuestions: dismissedQuestions.isEmpty ? nil : dismissedQuestions,
+                      archiveAsk: archiveAsk ? true : nil)
+    }
+
+    /// A question the user dismissed: shown small and greyed out, with what they did.
+    public func isDismissed(_ item: ClaudeChat.Item) -> Bool {
+        guard item.role == .assistant, let at = item.at else { return false }
+        return dismissedQuestions.contains { abs($0.timeIntervalSince(at)) < 0.001 }
     }
 
     func isSettled(_ item: ClaudeChat.Item) -> Bool {
@@ -174,7 +187,7 @@ public final class WorkSession: Identifiable {
     public var crewState: CrewSessionState {
         if chat.isBusy { return .working }
         if !chat.denials.isEmpty { return .blocked }
-        if overviewAsk != nil { return .waiting }
+        if overviewAsk != nil || archiveAsk { return .waiting }
         // The same rule as `waitingChoices` and the phones: an error or a note after the question means it isn't the
         // thing on screen to answer any more.
         if let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant,

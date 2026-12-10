@@ -16,6 +16,7 @@ import html as html_lib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -1570,6 +1571,50 @@ def hook_post_tool(payload: dict) -> None:
     save_state(sid, state)
 
 
+CLAUDE_TOOLS = {"mcp", "config", "plugin", "plugins", "update", "upgrade", "doctor", "install", "setup-token", "migrate-installer",
+                "auth", "login", "logout", "--version", "-v", "--help", "-h"}
+SPAWN_LEADS = {"nohup", "exec", "time", "command", "env", "caffeinate", "xargs", "sudo"}
+
+
+def spawns_claude(command: str) -> bool:
+    """Whether a shell command starts a Claude Code session (a prompt, -p, --resume…), not a management command."""
+    if "KB_ALLOW_CLAUDE=1" in command:
+        return False
+    for part in re.split(r"&&|\|\||[;|&\n(]|\$\(|`", command):
+        try:
+            words = shlex.split(part, comments=True)
+        except ValueError:
+            words = part.split()
+        while words and (words[0] in SPAWN_LEADS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+                         or (words[0].startswith("-") and words[:1] != ["-"])):
+            words = words[1:]
+        if not words or os.path.basename(words[0]) != "claude":
+            continue
+        args = words[1:]
+        if args and args[0] in CLAUDE_TOOLS:
+            continue
+        return True
+    return False
+
+
+SPAWN_REASON = ("Mindmill runs this session, so a Claude session started here would be invisible to the user and to "
+                "Mindmill. Start it through the app instead: `kb crew start --under me --repo <its folder> "
+                "[--project <scope>] --title \"<repository or part>: <what>\" \"<the brief you would have given it>\"`. It "
+                "shows under you, you lead it, and its report comes to you as a `[From …]` message, so wait for that "
+                "instead of reading its output. If this is only a one-shot helper call whose output you read yourself "
+                "(not a session doing work), run it again prefixed with KB_ALLOW_CLAUDE=1.")
+
+
+def hook_pre_tool(payload: dict) -> None:
+    """In a session the Mindmill app runs, a project's skill that starts Claude sessions itself starts them through
+    the app instead, so they show under the session that started them."""
+    if not os.environ.get("KB_SESSION_ID", "").strip() or payload.get("tool_name") != "Bash":
+        return
+    if spawns_claude(str((payload.get("tool_input") or {}).get("command", ""))):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": SPAWN_REASON}}))
+
+
 def emit(event: str, text: str) -> None:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 
@@ -1578,7 +1623,8 @@ def run_hook(event: str) -> int:
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
-        {"session-start": hook_session_start, "prompt": hook_prompt, "post-tool": hook_post_tool}[event](payload)
+        {"session-start": hook_session_start, "prompt": hook_prompt, "post-tool": hook_post_tool,
+         "pre-tool": hook_pre_tool}[event](payload)
     except Exception as exc:  # a hook must never break the session
         print(f"kb hook {event} failed: {exc}", file=sys.stderr)
     return 0
@@ -8157,7 +8203,7 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     h = sub.add_parser("hook")
-    h.add_argument("event", choices=["session-start", "prompt", "post-tool"])
+    h.add_argument("event", choices=["session-start", "prompt", "post-tool", "pre-tool"])
 
     c = sub.add_parser("context", help="print the session-start context")
     c.add_argument("--cwd")

@@ -37,6 +37,20 @@ public struct MyWork: Codable, Equatable, Sendable {
         /// The item's tags, when the tracker gave them.
         public var tags: [String]? = nil
 
+        public init(id: Int, type: String, title: String, state: String, sprint: String = "", project: String, url: String = "",
+                    stage: Stage, prs: [PR] = [], tags: [String]? = nil) {
+            self.id = id
+            self.type = type
+            self.title = title
+            self.state = state
+            self.sprint = sprint
+            self.project = project
+            self.url = url
+            self.stage = stage
+            self.prs = prs
+            self.tags = tags
+        }
+
         public var isBug: Bool { type == "bug" }
         /// Implemented, or investigated as a spike is.
         public var start: WorkStart { WorkStart.of(type: type, title: title, tags: tags ?? []) }

@@ -250,16 +250,36 @@ extension SessionHub {
         return FileManager.default.fileExists(atPath: repo.appendingPathComponent(".claude/skills/\(name)/SKILL.md").path)
     }
 
-    /// Starts a Build session implementing a work item: guided (with questions) or fast (straight to a PR).
+    /// What the work item's repository says about how work starts in it.
+    public func entryPoints(project: String) -> ProjectEntryPoints {
+        ProjectEntryPoints.scan(ClaudeLaunch.workingDirectory(project: engine.index.project(project), root: engine.rootURL))
+    }
+
+    /// The way to start when none was chosen: ask how first when the project has its own ways to start work.
+    public func defaultPace(_ item: MyWork.Item) -> ImplementPace {
+        item.start == .implement && entryPoints(project: item.project).asksHowToStart ? .ask : .guided
+    }
+
+    /// Starts a Build session implementing a work item: asking how to start first, guided (with questions) or fast
+    /// (straight to a PR).
     @discardableResult
-    public func beginImplement(_ item: MyWork.Item, fast: Bool, strategy: Strategy?, show: Bool) -> WorkSession {
+    public func beginImplement(_ item: MyWork.Item, pace: ImplementPace, strategy: Strategy?, show: Bool) -> WorkSession {
+        let fast = pace == .fast
         let skill = fast ? "implement-fast" : "implement"
         let ref = "work item #\(item.id) (“\(item.title)”)"
         let hasSkill = repoHasSkill(skill, project: item.project)
         let start = item.start
         let local = engine.tracker.kind(item.project) == "local"
         var message: String
-        if start == .investigate {
+        if pace == .ask, start == .implement {
+            let points = entryPoints(project: item.project)
+            if local {
+                let tracker = LocalTracker.load(scope: item.project, root: engine.rootURL)
+                message = points.orientMessage(ref: ref, read: "it is at the end of this message") + "\n\n" + (tracker.item(item.id).map(tracker.brief) ?? ref)
+            } else {
+                message = points.orientMessage(ref: ref, read: "`kb tracker item \(item.id)`")
+            }
+        } else if start == .investigate {
             let brief = local ? { let t = LocalTracker.load(scope: item.project, root: engine.rootURL); return t.item(item.id).map(t.brief) }() : nil
             message = WorkStart.investigateMessage(ref: ref, id: item.id, scope: item.project, local: local, brief: brief)
         } else if local {
@@ -278,13 +298,14 @@ extension SessionHub {
                 ? "Implement \(ref) end to end: read it (`kb tracker item \(item.id)`), plan, implement with tests, then commit on a new branch, push and open a pull request linked to it. I approve the commits, push and pull request for this work item, so keep going without stopping to ask."
                 : "Implement \(ref): read it (`kb tracker item \(item.id)`), propose a plan and ask me to approve it with choices, then implement with tests. Ask before committing, pushing or opening a pull request."
         }
+        if pace != .ask, start == .implement { message += "\n\n" + ProjectEntryPoints.doubtRule }
         if let strategy {
             message += "\n\n" + ImplementWay.strategyNote(strategy, skill: hasSkill && start == .implement ? skill : nil,
                                                           fast: fast && start == .implement)
         }
         if let note = engine.tracker.markWorkStarted(item.id, scope: item.project, ref: ref) { message = note + "\n\n" + message }
         let s = newSession(title: "#\(item.id) \(item.title)", project: item.project, message: message,
-                           display: "\(start == .investigate ? "Start" : fast ? "Implement Fast" : "Implement") #\(item.id): \(item.title)",
+                           display: "\(start == .investigate ? "Start" : pace == .ask ? "Start" : fast ? "Implement Fast" : "Implement") #\(item.id): \(item.title)",
                            model: strategy.flatMap { $0.leadModel.isEmpty ? nil : $0.leadModel },
                            strategy: strategy, about: item.sessionKey, show: show, space: .build)
         if !show { engine.report("\(start == .investigate ? "Started" : "Implementing") #\(item.id) in Build. Click its button to open it.") }
@@ -298,6 +319,17 @@ extension SessionHub {
         return newSession(title: "#\(item.id) \(item.title)", project: item.project,
                           message: "Pick up work item #\(item.id) (“\(item.title)”, state \(item.state)).\(pr) Find its branch or worktree and the pull request if there is one, and tell me in a few lines where it stands and what is next. Don't change anything yet.",
                           display: "Continue #\(item.id): \(item.title)", about: item.sessionKey, space: .build)
+    }
+
+    /// A Build session on a work item without a first message, for the user to write: the one already on it, else a
+    /// new one.
+    @discardableResult
+    public func openItem(_ item: MyWork.Item, show: Bool = true) -> WorkSession {
+        if let s = sessions(forKey: item.sessionKey).first {
+            if show { self.show(s) }
+            return s
+        }
+        return newSession(title: "#\(item.id) \(item.title)", project: item.project, about: item.sessionKey, show: show, space: .build)
     }
 
     @discardableResult

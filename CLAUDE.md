@@ -17,6 +17,8 @@ Mindmill. The CLI, bundle id `dk.langkilde.kb` and module names stay `kb`/`KB`. 
 - The phone apps and the Windows app are separate projects: `~/projects/mindmill-android`, `~/projects/mindmill-ios`,
   `~/projects/mindmill-windows`. `docs/remote-api.md` is the contract with the phones and `docs/engine-host.md` with
   the Windows shell; a protocol change here must keep the Android and iOS apps working. Each app keeps its own logic.
+- Keep the apps aligned: a change asked for without naming a platform goes to all of them. Windows matches the Mac
+  app's features, iOS matches the Android app's. A change that names a platform stays there.
 - The knowledge base it manages is `~/knowledgebase` (split layout: `shared/`, private `<scope>/` folders, and team
   knowledge in each repo's `knowledgebase/`; see `kb layout show`). Never write test data there or in those repos.
 

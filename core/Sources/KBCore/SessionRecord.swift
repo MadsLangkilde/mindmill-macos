@@ -69,6 +69,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var attached: Bool?
     /// Its last question was left behind: the user has written in a session of the same work since.
     public var questionSettledAt: Date?
+    /// When each question the user dismissed was asked: shown small and greyed out in the conversation.
+    public var dismissedQuestions: [Date]?
+    /// It asked to be archived without the user saying so: it waits for the user's yes or no.
+    public var archiveAsk: Bool?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
@@ -76,11 +80,13 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
                 limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil, archivedAt: Date? = nil, attached: Bool? = nil,
-                questionSettledAt: Date? = nil) {
+                questionSettledAt: Date? = nil, dismissedQuestions: [Date]? = nil, archiveAsk: Bool? = nil) {
         self.keeping = keeping
         self.archivedAt = archivedAt
         self.attached = attached
         self.questionSettledAt = questionSettledAt
+        self.dismissedQuestions = dismissedQuestions
+        self.archiveAsk = archiveAsk
         self.limitStopped = limitStopped
         self.ask = ask
         self.brief = brief
@@ -109,7 +115,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case id, title, project, claudeSessionID, workingDirectory, created, updated, extraTools, messages
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
         case prOutcome
-        case limitStopped, keeping, ask, archivedAt, attached, questionSettledAt
+        case limitStopped, keeping, ask, archivedAt, attached, questionSettledAt, dismissedQuestions, archiveAsk
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,6 +147,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         archivedAt = try c.decodeIfPresent(Date.self, forKey: .archivedAt)
         attached = try c.decodeIfPresent(Bool.self, forKey: .attached)
         questionSettledAt = try c.decodeIfPresent(Date.self, forKey: .questionSettledAt)
+        dismissedQuestions = try c.decodeIfPresent([Date].self, forKey: .dismissedQuestions)
+        archiveAsk = try c.decodeIfPresent(Bool.self, forKey: .archiveAsk)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.

@@ -614,7 +614,7 @@ struct RemoteBuildSidebar: View {
                         }
                     }
                     if m?.youAreOwner == true {
-                        Section("Sessions · \(sessions.count)") {
+                        Section {
                             if sessions.isEmpty {
                                 Text(m?.remoteIndex == nil ? "Loading…" : "No Build sessions here.")
                                     .font(.callout).foregroundStyle(.secondary)
@@ -623,6 +623,8 @@ struct RemoteBuildSidebar: View {
                                 RemoteSessionRow(session: s)
                                     .tag(AppModel.remoteTag + id + "/" + AppModel.remoteSessionPrefix + s.id)
                             }
+                        } header: {
+                            Text("Sessions · \(sessions.count)").sessionHeaderSpacing()
                         }
                     }
                 }

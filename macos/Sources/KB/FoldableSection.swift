@@ -8,9 +8,11 @@ struct FoldableSection<Content: View, Header: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder var content: Content
     @ViewBuilder var header: Header
+    var headerSpacing = false
 
-    init(isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header) {
+    init(isExpanded: Binding<Bool>, headerSpacing: Bool = false, @ViewBuilder content: () -> Content, @ViewBuilder header: () -> Header) {
         _isExpanded = isExpanded
+        self.headerSpacing = headerSpacing
         self.content = content()
         self.header = header()
     }
@@ -20,6 +22,7 @@ struct FoldableSection<Content: View, Header: View>: View {
             if isExpanded { content }
         } header: {
             FoldHeader(isExpanded: $isExpanded) { header }
+                .padding(.bottom, headerSpacing && isExpanded ? 8 : 0)
         }
         .collapsible(false)
     }

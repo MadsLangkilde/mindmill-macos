@@ -90,8 +90,11 @@ public enum MeetingNotes {
 
     /// The body with new summary and notes. Every other section stays as it was; `nil` leaves that part alone.
     public static func setting(summary: String?, notes: String?, in body: String) -> String {
-        var out = MeetingBody.spans(body.components(separatedBy: "\n")).isEmpty ? "" : body
-        if let notes { out = MeetingBody.setting(.rawNotes, to: notes, in: out) }
+        let unsectioned = MeetingBody.spans(body.components(separatedBy: "\n")).isEmpty
+        var out = unsectioned ? "" : body
+        // A body without sections is all notes: saving only the summary keeps them as the notes.
+        let keptNotes = unsectioned ? body.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        if let notes = notes ?? keptNotes.flatMap({ $0.isEmpty ? nil : $0 }) { out = MeetingBody.setting(.rawNotes, to: notes, in: out) }
         if let summary {
             let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
             out = trimmed.isEmpty && MeetingBody.section(.summary, in: out) == nil ? out : MeetingBody.setting(.summary, to: summary, in: out)

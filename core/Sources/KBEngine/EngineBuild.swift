@@ -134,6 +134,9 @@ extension MindmillEngine {
             "count": .number(Double(s.chat.items.count)), "archived": .bool(archived),
             "needsYou": .bool(!archived && s.crewState.needsUser),
             "questionLeftBehind": .bool(s.questionLeftBehind),
+            "asksArchive": .bool(s.archiveAsk),
+            "offersArchive": .bool(!archived && !s.archiveAsk && s.space == .build && sessions.asksToArchive(s)),
+            "canTakeBack": .bool(sessions.lastTakeBack(in: s) != nil),
         ]
         if s.space == .plan {
             o["kind"] = .string(s.planKind.rawValue)
@@ -284,6 +287,22 @@ extension MindmillEngine {
             guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.notFound("No such session") }
             sessions.abandon(s)
             return ["abandoned": true]
+        }
+
+        m.register("session.cancelMessage") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.badParams("id") }
+            guard let item = sessions.lastTakeBack(in: s), let taken = sessions.cancelMessage(item, in: s) else { return ["taken": false] }
+            sessions.remoteChanged(s)
+            return ["taken": true, "text": .string(taken.text), "attachments": .number(Double(taken.attachments.count))]
+        }
+
+        m.register("session.archiveAnswer") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string), let archive = p["archive"]?.bool else { throw RemoteError.badParams("id and archive") }
+            let asked = s.archiveAsk
+            sessions.answerArchiveAsk(s, archive: archive)
+            return ["answered": .bool(asked), "archived": .bool(asked && archive)]
         }
 
         m.register("session.dismissQuestion") { [unowned self] _, p in
@@ -736,6 +755,7 @@ extension MindmillEngine {
     /// `preview.get {delivery: id, path: "index.html"}`).
     func itemJSON(_ s: WorkSession, _ item: ClaudeChat.Item) -> JSONValue {
         guard case .object(var o) = Self.itemJSON(item) else { return Self.itemJSON(item) }
+        if s.isDismissed(item) { o["dismissed"] = true }
         if let p = choicePreviews(s, item) {
             o["previews"] = ["id": .string(p.id), "titles": .array(p.titles.map(JSONValue.string))]
         }

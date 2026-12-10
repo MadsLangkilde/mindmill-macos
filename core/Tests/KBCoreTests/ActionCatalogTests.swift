@@ -34,6 +34,7 @@ struct ActionCatalogTests {
                      "pr.reply", "pr.thread", "pr.approve", "pr.vote", "pr.complete", "pr.autocomplete.cancel", "pr.build.rerun"] {
             #expect(risk[name] == .external, "\(name)")
         }
+        #expect(risk["workitem.session"] == .write)
         for name in ["overview", "factory.get", "calendar.upcoming", "meeting.mac.status", "settings.get", "prs.list", "app.show",
                      "sprint.status", "sprint.review", "work.startable", "backlog.duplicates"] {
             #expect(risk[name] == .read, "\(name)")

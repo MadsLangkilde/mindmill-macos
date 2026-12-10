@@ -136,9 +136,15 @@ extension SessionHub {
             guard let target = session(to) else { return }
             stop(target)
             engine.report("\(senderLabel(from)) stopped “\(target.title)”.")
-        case .archive(let to, _):
+        case .archive(let to, let from):
             guard let target = session(to), target.role != .overseer else { return }
-            archiveFinished(target)
+            // Only the user decides: a session or the overview session that archives without their word asks them.
+            let asker = session(from)
+            if let asker, !Self.userSaidArchive(asker) || (asker !== target && !Self.userSaidArchive(target) && asker.role != .overseer) {
+                askToArchive(target)
+            } else {
+                archiveFinished(target)
+            }
         case .folder(let to, let path, _):
             guard let target = session(to) else { return }
             target.folders.removeAll { $0 == path }
@@ -158,10 +164,7 @@ extension SessionHub {
             var parent = session(req.parent)
             if let p = parent, p.role == .member { parent = session(p.parentID) ?? p }
             // A session that starts sessions under it leads them, in Build.
-            if let p = parent, p.role == .solo {
-                p.role = .lead
-                p.space = .build
-            }
+            if let p = parent, p.role == .solo { promoteToLead(p) }
             let role: SessionRole = req.lead || (parent == nil && sender?.role == .overseer) ? .lead : (parent != nil ? .member : .solo)
             let strategy = req.strategy.flatMap { slug in strategies.first { $0.slug == slug } }
             let project = req.project ?? parent?.project ?? sender?.project
@@ -258,8 +261,13 @@ extension SessionHub {
     /// drops its copy. A new question waits again. False when nothing was waiting.
     @discardableResult
     public func dismissQuestion(_ s: WorkSession) -> Bool {
+        if s.archiveAsk {
+            answerArchiveAsk(s, archive: false)
+            return true
+        }
         if let ask = s.overviewAsk {
             s.overviewAsk = nil
+            s.chat.note("You dismissed the question “\(ask.question)”.")
             if let o = overseer {
                 deliver("The user dismissed the question “\(ask.question)” from “\(s.title)”: it needs no answer. Drop yours about it, in one line and without a choices block.",
                         to: o, from: ChatSender.app)
@@ -267,6 +275,7 @@ extension SessionHub {
         } else {
             guard let q = s.openQuestion ?? s.waitingChoices.flatMap({ w in s.chat.items.first { $0.id == w.itemID } }) else { return false }
             s.questionSettledAt = max(Date(), q.at ?? Date())
+            if let at = q.at { s.dismissedQuestions.append(at) }
         }
         save()
         crewChanged()
@@ -495,6 +504,37 @@ extension SessionHub {
 
     /// The session reached its purpose and the user said to archive it: it and the sessions under it are archived and
     /// stopped once their turns end, and the overview session hears of it so it can drop its own question.
+    /// Whether the last message to the session, from the user or passed on by the overview session, says to archive it.
+    static func userSaidArchive(_ s: WorkSession) -> Bool {
+        guard let last = s.chat.items.last(where: { $0.role == .user }) else { return false }
+        return last.text.lowercased().contains("archiv")
+    }
+
+    func askToArchive(_ s: WorkSession) {
+        guard !s.archiveAsk else { return }
+        s.archiveAsk = true
+        save()
+        crewChanged()
+        remoteChanged(s)
+        engine.report("“\(s.title)” asks to be archived.")
+    }
+
+    /// The user's answer to a session that asked to be archived.
+    public func answerArchiveAsk(_ s: WorkSession, archive: Bool) {
+        guard s.archiveAsk else { return }
+        s.archiveAsk = false
+        if archive {
+            archiveFinished(s)
+        } else {
+            s.chat.note("You kept this session open.")
+            deliver("The user keeps this session open: it isn't archived. Don't archive it or ask again until new work is done; reply in one line.",
+                    to: s, from: ChatSender.app)
+        }
+        save()
+        crewChanged()
+        remoteChanged(s)
+    }
+
     public func archiveFinished(_ s: WorkSession) {
         setArchived(s, true)
         for m in [s] + members(of: s) {

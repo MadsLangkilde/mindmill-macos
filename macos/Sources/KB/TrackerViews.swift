@@ -944,7 +944,7 @@ struct WorkItemDetailView: View {
                         ForEach(sessions) { SessionLinkButton(session: $0) }
                     }
                 } else {
-                    HStack(spacing: 8) {
+                    ChipRow(spacing: 8) {
                         if item.canStart {
                             ImplementButton(item: item.asMyWork, show: false)
                         } else if !item.isFinished {
@@ -952,6 +952,7 @@ struct WorkItemDetailView: View {
                                 .buttonStyle(.borderedProminent)
                                 .help("Open a session that finds the branch and PR and tells you where it stands")
                         }
+                        if sessions.isEmpty, !item.isFinished { OpenItemSessionButton(item: item.asMyWork) }
                         Button("Ask \(Brain.name) About This…") {
                             model.askAbout(.text("Work item #\(item.id): \(item.title). Read it with `kb tracker item \(item.id)`.",
                                                  title: "#\(item.id) \(item.title)", project: item.scope))

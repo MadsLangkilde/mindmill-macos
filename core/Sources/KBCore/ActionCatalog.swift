@@ -310,9 +310,12 @@ public enum ActionCatalog {
             ], confirm: "Set {ids} to {state} in the tracker?"),
             ActionSpec("workitem.implement", "Start implementing a work item in a Build session (moves it to in progress).", risk: .external, params: [
                 ActionParam("id", .integer, "The work item number", required: true),
-                ActionParam("mode", "guided asks along the way, fast doesn't", choices: ["guided", "fast"]),
+                ActionParam("mode", "ask looks at the project and asks how to start first, guided asks along the way, fast doesn't; left out, the project decides", choices: ["ask", "guided", "fast"]),
                 ActionParam("strategy", "A strategy slug"), scope,
             ], confirm: "Start work item {id} and move it to in progress?"),
+            ActionSpec("workitem.session", "Open a Build session for a work item without a first message: the one already on it, else a new one.", risk: .write, params: [
+                ActionParam("id", .integer, "The work item number", required: true), scope,
+            ]),
             ActionSpec("workitem.tags.align", "Write a work item's aligned Mindmill tags to the tracker.", risk: .external,
                        params: [ActionParam("id", .integer, "The work item number", required: true), scope],
                        confirm: "Write the tags of {id} to the tracker?"),

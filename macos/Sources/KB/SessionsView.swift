@@ -132,6 +132,16 @@ struct SessionView: View {
     @State private var newBelow = false
     @State private var jumpToEnd = 0
 
+    private var takeBack: ClaudeChat.Item? { model.engine.sessions.lastTakeBack(in: session) }
+
+    /// Esc takes the last message back into the box, as Cancel and Edit does.
+    private func takeBackOnEscape() -> KeyPress.Result {
+        guard !finding, let item = takeBack else { return .ignored }
+        model.cancelMessage(item, in: session)
+        inputFocused = true
+        return .handled
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if !compact {
@@ -165,6 +175,7 @@ struct SessionView: View {
             if session.space == .build, session.testAskShown { TestAskCard(session: session) }
             if let s = session.subject { subjectChip(s) }
             if let ask = session.overviewAsk { OverviewAskCard(session: session, ask: ask) }
+            if session.archiveAsk { ArchiveAskCard(session: session) }
             if session.role != .overseer {
                 // Cut to a height without a scroll, the cards below the first few could not be reached.
                 FittingScroll(maxHeight: 260, minHeight: 60) {
@@ -178,6 +189,7 @@ struct SessionView: View {
         .background(Color(hex: theme.contentBackground) ?? Color(nsColor: .textBackgroundColor))
         .coordinateSpace(name: WaitingOnYouPanel.space)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .onKeyPress(.escape) { takeBackOnEscape() }
         .onAppear { inputFocused = true }
         .onChange(of: model.findRequest) { _, _ in
             guard isInFront else { return }
@@ -466,10 +478,21 @@ struct SessionView: View {
                 guard let id else { return }
                 withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
             }
-            .onAppear { scrollToEnd(proxy, animated: false) }
-            .onChange(of: session.id) { _, _ in shownGroups = SessionTranscriptWindow.initial }
+            .onAppear { openAtEnd(proxy) }
+            .onChange(of: session.id) { _, _ in
+                shownGroups = SessionTranscriptWindow.initial
+                openAtEnd(proxy)
+            }
             .onChange(of: session.input.isEmpty) { _, _ in if atEnd && !finding { scrollToEnd(proxy, animated: false) } }
         }
+    }
+
+    /// Opening a session shows its newest message, again once its rows have laid out.
+    private func openAtEnd(_ proxy: ScrollViewProxy) {
+        atEnd = true
+        newBelow = false
+        scrollToEnd(proxy, animated: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { if atEnd { scrollToEnd(proxy, animated: false) } }
     }
 
     private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -579,7 +602,7 @@ struct SessionView: View {
                                     Label("Cancel and Edit", systemImage: "arrow.uturn.backward")
                                 }
                                 .buttonStyle(.link)
-                                .help("Take this message back: it returns to the box below to change. If \(Brain.name) has started on it, it stops.")
+                                .help("Take this message back (Esc): it returns to the box below to change. If \(Brain.name) has started on it, it stops.")
                             }
                             .font(.caption)
                         }
@@ -587,8 +610,12 @@ struct SessionView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             case .assistant:
-                MarkdownDocument(text: item.text, choices: choicesHandler(for: item), answered: group.picks,
-                                 previews: model.previewOpener(session, item))
+                if session.isDismissed(item) {
+                    DismissedQuestionView(text: item.text)
+                } else {
+                    MarkdownDocument(text: item.text, choices: choicesHandler(for: item), answered: group.picks,
+                                     previews: model.previewOpener(session, item))
+                }
             case .error:
                 VStack(alignment: .leading, spacing: 6) {
                     Label(item.text, systemImage: "exclamationmark.triangle.fill")
@@ -787,6 +814,7 @@ struct SessionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textInputArea { inputFocused = true }
                 .onSubmit(submit)
+                .onKeyPress(.escape) { takeBackOnEscape() }
                 .onKeyPress(.tab) {
                     guard let pick = currentSuggestion else { return .ignored }
                     session.input = pick.command + " "
@@ -1022,7 +1050,7 @@ struct UserMessageView: View {
                 }
                 Group {
                     if Self.isPlain(text) {
-                        Text(AttributedString(text).highlighting(highlight)).textSelection(.enabled)
+                        Text(Self.linked(text).highlighting(highlight)).textSelection(.enabled)
                     } else {
                         MarkdownDocument(text: text)
                     }
@@ -1033,6 +1061,17 @@ struct UserMessageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// The text with every web address in it a link to click.
+    static func linked(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return out }
+        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let url = match.url, let r = Range(match.range, in: text), let range = Range(r, in: out) else { continue }
+            out[range].link = url
+        }
+        return out
     }
 
     /// One short line without markup reads best as it is, and keeps the bubble narrow.
@@ -1245,6 +1284,54 @@ extension ClaudeChat.Item {
 }
 
 /// A question the session sent the overview session for the user: answered here, or there; either settles both.
+/// A session that tried to archive itself without the user's word: it asks, with buttons.
+struct ArchiveAskCard: View {
+    @Environment(AppModel.self) private var model
+    let session: WorkSession
+
+    var body: some View {
+        AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 200) {
+            Image(systemName: "archivebox").foregroundStyle(.orange).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Archive this session?").font(.callout.weight(.semibold))
+                Text("It thinks its work is done. Nothing is archived until you say so.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button("Keep It Open") { model.engine.sessions.answerArchiveAsk(session, archive: false) }
+                Button("Archive") { model.engine.sessions.answerArchiveAsk(session, archive: true) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .fixedSize()
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+}
+
+/// A question the user dismissed: kept in the conversation, small and greyed out, so it doesn't take focus.
+struct DismissedQuestionView: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label("You dismissed this question", systemImage: "xmark.circle")
+                .font(.caption2.weight(.medium))
+            Text(MarkdownDocument.inline(DismissedQuestion.condensed(text)))
+                .font(.caption)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.tertiary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct OverviewAskCard: View {
     @Environment(AppModel.self) private var model
     let session: WorkSession

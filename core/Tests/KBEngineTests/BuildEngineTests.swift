@@ -77,6 +77,27 @@ import Testing
         #expect(second.role == .solo && second.parentID == nil)
     }
 
+    @Test func openingAWorkItemSendsNothingAndReusesItsSession() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let item = MyWork.Item(id: 9, type: "pbi", title: "Do it", state: "New", sprint: "", project: "alpha", url: "",
+                               stage: .notStarted, prs: [])
+        let s = hub.openItem(item, show: false)
+        #expect(s.about == "wi:9" && s.space == .build && s.project == "alpha" && s.title == "#9 Do it")
+        #expect(s.chat.items.isEmpty && !s.chat.isBusy)
+        #expect(hub.openItem(item, show: false).id == s.id)
+    }
+
+    @Test func aProjectWithItsOwnWaysToStartAsksHowFirst() throws {
+        let engine = try makeEngine()
+        let item = MyWork.Item(id: 4, type: "pbi", title: "Debug row", state: "New", project: "alpha", stage: .notStarted)
+        #expect(engine.sessions.defaultPace(item) == .guided)
+        try write(".claude/skills/overwatch/SKILL.md", "---\nname: overwatch\ndescription: Plan a task and start the platform sessions\n---\nBody\n")
+        #expect(engine.sessions.defaultPace(item) == .ask)
+        try write(".claude/skills/implement/SKILL.md", "---\nname: implement\n---\n")
+        #expect(engine.sessions.defaultPace(item) == .guided)
+    }
+
     @Test func crewOrdersStartArchiveAndWriteTheState() throws {
         let engine = try makeEngine()
         let hub = engine.sessions
@@ -85,6 +106,7 @@ import Testing
         hub.tick()
         let member = try #require(hub.list.first { $0.title == "Part A" })
         #expect(lead.role == .lead)
+        #expect(lead.pendingSetup?.contains("You now lead this work") == true)
         #expect(member.role == .member && member.parentID == lead.id && member.space == .build)
         let state = try JSONDecoder().decode(CrewState.self, from: Data(contentsOf: crew.appendingPathComponent("state.json")))
         #expect(Set(state.sessions.map(\.id)) == [lead.id, member.id])
@@ -585,5 +607,65 @@ import Testing
         #expect(s.crewState == .waiting)
         #expect(hub.dismissQuestion(s))
         #expect(s.overviewAsk == nil && s.crewState != .waiting)
+    }
+
+    @Test func aSessionArchivesOnlyOnTheUsersWord() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(title: "Done work", project: "alpha", show: false, space: .build)
+        s.chat.items.append(.init(role: .user, text: "great then we are done"))
+        hub.execute(.archive(to: s.id, from: s.id))
+        #expect(!hub.isArchived(s))
+        #expect(s.archiveAsk && s.crewState == .waiting)
+        let c = RemoteClient(FakeConnection())
+        let list = try await engine.call("sessions.list", [:], from: c)
+        #expect(list["sessions"]?.array?.first { $0["id"]?.string == s.id }?["asksArchive"]?.bool == true)
+
+        _ = try await engine.call("session.archiveAnswer", ["id": .string(s.id), "archive": false], from: c)
+        #expect(!s.archiveAsk && !hub.isArchived(s))
+
+        hub.execute(.archive(to: s.id, from: s.id))
+        #expect(s.archiveAsk)
+        let r = try await engine.call("session.archiveAnswer", ["id": .string(s.id), "archive": true], from: c)
+        #expect(r["archived"]?.bool == true && hub.isArchived(s))
+
+        let t = hub.newSession(title: "Picked", project: "alpha", show: false, space: .build)
+        t.chat.items.append(.init(role: .user, text: "Archive this session"))
+        hub.execute(.archive(to: t.id, from: t.id))
+        #expect(hub.isArchived(t) && !t.archiveAsk)
+    }
+
+    @Test func aDismissedQuestionIsMarkedInTheConversation() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(title: "Icons", project: "alpha", show: false, space: .build)
+        let asked = Date().addingTimeInterval(-30)
+        s.chat.items.append(.init(role: .assistant, text: "Which?\n\n```choices\nA\nB\n```", at: asked))
+        #expect(hub.dismissQuestion(s))
+        #expect(s.isDismissed(s.chat.items[s.chat.items.count - 1]))
+        #expect(WorkSession(record: s.record).dismissedQuestions.count == 1)
+        let c = RemoteClient(FakeConnection())
+        let got = try await engine.call("session.get", ["id": .string(s.id)], from: c)
+        #expect(got["items"]?.array?.last { $0["role"]?.string == "assistant" }?["dismissed"]?.bool == true)
+
+        s.archiveAsk = true
+        #expect(hub.dismissQuestion(s))
+        #expect(!s.archiveAsk && !hub.isArchived(s))
+    }
+
+    @Test func theLastQueuedMessageCanBeTakenBackRemotely() async throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(title: "Busy", project: "alpha", show: false, space: .build)
+        let item = ClaudeChat.Item(role: .user, text: "Also do the icons")
+        s.chat.items.append(item)
+        s.queued.append(.init(itemID: item.id, message: .init(text: "Also do the icons", spoken: false), display: "Also do the icons", attachments: [], from: nil))
+        let c = RemoteClient(FakeConnection())
+        let list = try await engine.call("sessions.list", [:], from: c)
+        #expect(list["sessions"]?.array?.first { $0["id"]?.string == s.id }?["canTakeBack"]?.bool == true)
+        let r = try await engine.call("session.cancelMessage", ["id": .string(s.id)], from: c)
+        #expect(r["taken"]?.bool == true && r["text"]?.string == "Also do the icons")
+        #expect(s.queued.isEmpty && !s.chat.items.contains { $0.id == item.id })
+        #expect(try await engine.call("session.cancelMessage", ["id": .string(s.id)], from: c)["taken"]?.bool == false)
     }
 }

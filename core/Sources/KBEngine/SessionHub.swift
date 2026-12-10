@@ -455,6 +455,14 @@ public final class SessionHub {
         return (taken.text, item.attachments)
     }
 
+    /// The last message the user can still take back: waiting for the turn to end, or sent and not started on yet.
+    public func lastTakeBack(in s: WorkSession) -> ClaudeChat.Item? {
+        s.chat.items.last { item in
+            item.role == .user && item.sender == nil
+                && (s.queued.contains { $0.itemID == item.id } || item.tag.map(s.chat.pendingTags.contains) == true)
+        }
+    }
+
     /// Sends the message whose turn failed again, exactly as it went the first time.
     public func retryLast(in s: WorkSession) {
         guard let last = s.chat.takeRetry() else { return }

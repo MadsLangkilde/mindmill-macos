@@ -1,3 +1,4 @@
+import AppKit
 import KBCore
 import KBEngine
 import SwiftUI
@@ -73,10 +74,12 @@ extension AppModel {
 struct StatusPill: View {
     let status: SessionStatus
     var compact = false
+    /// In place of the status's own label.
+    var label: String? = nil
 
     var body: some View {
         Pulsing(active: status.needsUser) { pulse in
-            Text(status.label)
+            Text(label ?? status.label)
                 .font((compact ? Font.caption2 : .caption).weight(.semibold))
                 .lineLimit(1)
                 .fixedSize()
@@ -149,6 +152,10 @@ struct SessionBadgePills: View {
         }
         if session.chat.isBusy, let ask = session.overviewAsk {
             StatusPill(status: .needsInput, compact: compact).help("Asks you: \(ask.question)")
+        }
+        if !session.chat.isBusy, !badges.needsUser, model.asksToArchive(session) {
+            StatusPill(status: .needsInput, compact: compact, label: "Needs you")
+                .help("Its work is done: open it to archive it or keep it")
         }
         if let work = badges.work {
             StatusPill(status: work, compact: compact)
@@ -230,26 +237,82 @@ struct WorkingWord: View {
     }
 }
 
-/// A session row in a sidebar list: it fills the whole row, the same shape as the selection, so a session that is
-/// working shimmers over the selection colour instead of sitting in a box of its own. The list keeps 6 pt of its own
-/// at the sides, which the shimmer reaches over.
-struct RunningRow: ViewModifier {
+/// A row in a session list: it fills the whole row, so its marks have the selection's shape. The list keeps 6 pt of
+/// its own at the sides, which the marks reach over.
+///
+/// The list's own selection colour (the system blue) is turned off; the row marks itself: grey when selected, green
+/// waves while it works, on a stronger green when it is also selected.
+struct SidebarRow: ViewModifier {
     let active: Bool
+    let selected: Bool
+    var vertical: CGFloat = 8
+    /// Clear space under each row, so the coloured ones (selected, working) don't run into each other.
+    static let gap: CGFloat = 4
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 8)
-            .padding(.vertical, 8)
+            .padding(.vertical, vertical)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background { if active { RunningShimmer().padding(.horizontal, -6) } }
+            .environment(\.backgroundProminence, .standard)
+            .background {
+                Group {
+                    if active {
+                        RunningShimmer(selected: selected)
+                    } else if selected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(RunningShimmer.selectedFill)
+                    }
+                }
+                .padding(.horizontal, -6)
+            }
+            .padding(.bottom, Self.gap)
+            .background(NoSystemSelection())
             .listRowInsets(EdgeInsets())
+    }
+}
+
+/// A session's row: selected when Build or Plan has it selected.
+private struct SessionListRow: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let active: Bool
+    let id: String?
+
+    func body(content: Content) -> some View {
+        let selected = id.map { model.buildSelection == $0 || model.selectedSessionID == $0 } ?? false
+        content.modifier(SidebarRow(active: active, selected: selected))
+    }
+}
+
+/// Turns off the selection colour of the list it is in: rows marked with `SidebarRow` show their selection themselves.
+struct NoSystemSelection: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.apply() }
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func apply() {
+            DispatchQueue.main.async { [weak self] in
+                var v = self?.superview
+                while let view = v, !(view is NSTableView) { v = view.superview }
+                if let table = v as? NSTableView, table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
+            }
+        }
     }
 }
 
 /// Waves of green light that start at the left edge and fade as they run across.
 struct RunningShimmer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var selected = false
     private static let period = 2.6
+    /// The system's grey for a selected row, solid.
+    static let selectedFill = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
 
     var body: some View {
         content
@@ -276,9 +339,10 @@ struct RunningShimmer: View {
             let band = max(g.size.width * 0.55, 80)
             ZStack(alignment: .leading) {
                 base
-                LinearGradient(stops: [Gradient.Stop(color: Color.green.opacity(0), location: 0),
-                                       Gradient.Stop(color: Color.green.opacity(0.26), location: 0.5),
-                                       Gradient.Stop(color: Color.green.opacity(0), location: 1)],
+                let light = Color.green.opacity(selected ? 0.34 : 0.26)
+                LinearGradient(stops: [Gradient.Stop(color: light.opacity(0), location: 0),
+                                       Gradient.Stop(color: light, location: 0.5),
+                                       Gradient.Stop(color: light.opacity(0), location: 1)],
                                startPoint: .leading, endPoint: .trailing)
                     .frame(width: band)
                     .offset(x: -band + (g.size.width + band) * t)
@@ -287,11 +351,22 @@ struct RunningShimmer: View {
         }
     }
 
-    private var base: some View {
-        LinearGradient(colors: [.green.opacity(0.13), .green.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
+    @ViewBuilder private var base: some View {
+        if selected {
+            ZStack {
+                Self.selectedFill
+                LinearGradient(colors: [.green.opacity(0.32), .green.opacity(0.16)], startPoint: .leading, endPoint: .trailing)
+            }
+        } else {
+            LinearGradient(colors: [.green.opacity(0.13), .green.opacity(0.03)], startPoint: .leading, endPoint: .trailing)
+        }
     }
 }
 
 extension View {
-    func runningRow(_ active: Bool) -> some View { modifier(RunningRow(active: active)) }
+    /// `id` is the row's session, so it shows when it is selected.
+    func runningRow(_ active: Bool, id: String? = nil) -> some View { modifier(SessionListRow(active: active, id: id)) }
+
+    /// A list row that isn't a session, in a list whose session rows mark their own selection.
+    func sidebarRow(selected: Bool) -> some View { modifier(SidebarRow(active: false, selected: selected, vertical: 4)) }
 }

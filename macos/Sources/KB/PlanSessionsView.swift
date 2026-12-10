@@ -283,17 +283,18 @@ struct PlanSessionSections: View {
                 ForEach(section.items) { row($0) }
             } header: {
                 Label("\(section.kind.title) · \(section.items.count)", systemImage: section.kind.icon)
+                    .sessionHeaderSpacing()
             }
         }
         if !groups.older.isEmpty {
-            FoldableSection(isExpanded: model.fold("plansessions.older")) {
+            FoldableSection(isExpanded: model.fold("plansessions.older"), headerSpacing: true) {
                 ForEach(groups.older) { row($0) }
             } header: {
                 Text("Older · \(groups.older.count)")
             }
         }
         if !groups.archived.isEmpty {
-            FoldableSection(isExpanded: model.fold("plansessions.archived")) {
+            FoldableSection(isExpanded: model.fold("plansessions.archived"), headerSpacing: true) {
                 ForEach(groups.archived) { row($0) }
             } header: {
                 Text("Archived · \(groups.archived.count)")
@@ -306,7 +307,7 @@ struct PlanSessionSections: View {
         switch item {
         case .session(let s):
             PlanSessionRow(session: s, showScope: scope == nil || s.project != scope)
-                .runningRow(s.crewState == .working)
+                .runningRow(s.crewState == .working, id: s.id)
                 .tag(s.id)
                 .itemProvider { NSItemProvider.session(s.id) }
                 .contextMenu {

@@ -84,4 +84,11 @@ import Testing
         #expect(kinds.map(\.kind) == [.standup, .refinement, .other])
         #expect(kinds.first?.count == 2)
     }
+
+    @Test func savingOnlyTheSummaryOfAnUnsectionedBodyKeepsItAsNotes() {
+        let body = MeetingNotes.setting(summary: "Agreed on rounder buttons.", notes: nil, in: "We talked about buttons.")
+        let parts = MeetingNotes.split(body)
+        #expect(parts.summary.contains("Agreed on rounder buttons."))
+        #expect(parts.notes.contains("We talked about buttons."))
+    }
 }
