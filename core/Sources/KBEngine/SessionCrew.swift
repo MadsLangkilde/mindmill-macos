@@ -67,6 +67,7 @@ extension SessionHub {
         engine.factories.tick()
         engine.scans.tick()
         for hook in onTick { hook() }
+        followBackground()
         watchReviews()
         noteDoneSessions()
         refreshLandings()
@@ -120,7 +121,7 @@ extension SessionHub {
     public func execute(_ order: CrewOrder) {
         switch order {
         case .send(let to, let text, let from):
-            guard let target = session(to) else { return }
+            guard let target = to == "overseer" ? session(from).map(ensureOverseer(for:)) : session(to) else { return }
             if target.role == .overseer {
                 reportedToOverseer[from] = Date()
                 if let sender = session(from), sender.role != .overseer, let ask = OverviewAsk.parse(text) {
@@ -157,6 +158,20 @@ extension SessionHub {
             engine.factories.asked(from: from, text: text, options: options, checkpoint: checkpoint)
         case .factoryLog(let from, let text):
             engine.factories.logged(from: from, text: text)
+        case .background(let from, let names, let resumes):
+            expectBackground(from: from, names: names, resumes: resumes)
+        case .trust(let from, let folders, let why):
+            guard let s = session(from) else { return }
+            let untrusted = folders.filter { !trustCheck($0) }
+            if untrusted.isEmpty {
+                deliver("Already trusted in Claude Code: \(folders.joined(separator: ", ")). Go on.", to: s, from: ChatSender.app)
+            } else {
+                let earlier = s.trustAsk?.folders ?? []
+                s.trustAsk = TrustAsk(folders: earlier + untrusted.filter { !earlier.contains($0) }, why: s.trustAsk?.why ?? why)
+                save()
+                crewChanged()
+                remoteChanged(s)
+            }
         case .sync(let req):
             if let onSync { onSync(req) } else { engine.runSync(req) }
         case .start(let req):
@@ -227,7 +242,7 @@ extension SessionHub {
         guard let ask = s.overviewAsk, !a.isEmpty else { return }
         s.overviewAsk = nil
         message(s, "(Answering your question to the overview session, “\(ask.question)”:) \(a)")
-        if let o = overseer { deliver(ask.answeredNote(sessionTitle: s.title, answer: a), to: o, from: "the Mindmill app") }
+        if let o = overseer(of: s) { deliver(ask.answeredNote(sessionTitle: s.title, answer: a), to: o, from: "the Mindmill app") }
         crewChanged()
         remoteChanged(s)
     }
@@ -237,7 +252,7 @@ extension SessionHub {
     func settleOverviewAsk(_ s: WorkSession, answer: String) {
         guard let ask = s.overviewAsk, s.role != .overseer else { return }
         s.overviewAsk = nil
-        if let o = overseer { deliver(ask.answeredNote(sessionTitle: s.title, answer: answer), to: o, from: ChatSender.app) }
+        if let o = overseer(of: s) { deliver(ask.answeredNote(sessionTitle: s.title, answer: answer), to: o, from: ChatSender.app) }
         crewChanged()
         remoteChanged(s)
     }
@@ -247,7 +262,7 @@ extension SessionHub {
     func settleQuestions(around s: WorkSession) {
         var around = members(of: s)
         if s.role == .member, let lead = s.parentID.flatMap(session) { around.append(lead) }
-        if let o = overseer, o !== s, overseerAsks(o, about: s) { around.append(o) }
+        if let o = overseer(of: s), o !== s, overseerAsks(o, about: s) { around.append(o) }
         let now = Date()
         for r in around where r !== s && r.overviewAsk == nil {
             guard let q = r.openQuestion ?? r.waitingChoices.flatMap({ w in r.chat.items.first { $0.id == w.itemID } }) else { continue }
@@ -308,7 +323,7 @@ extension SessionHub {
     /// the overview session about its work lately and the overview waits on the user, it may be asking the same
     /// thing: tell it, so it drops its copy.
     public func userAnswered(_ s: WorkSession, _ text: String) {
-        guard s.role != .overseer, let o = overseer, o.crewState.needsUser,
+        guard s.role != .overseer, let o = overseer(of: s), o.crewState.needsUser,
               let at = reportedToOverseer[s.id], Date().timeIntervalSince(at) < 7200 else { return }
         let quoted = text.count > 160 ? String(text.prefix(157)) + "…" : text
         deliverNote("The user answered “\(s.title)” directly: “\(quoted)”. If your open question is about the same thing, drop it in one line, without a choices block.", to: o)
@@ -316,18 +331,31 @@ extension SessionHub {
 
     // MARK: The overview session
 
+    /// The overview session of the project chosen in the app, started when it has none yet.
     @discardableResult
-    public func ensureOverseer() -> WorkSession {
-        if let o = overseer { return o }
-        return newSession(title: "Overview", role: .overseer, show: false)
+    public func ensureOverseer() -> WorkSession { ensureOverseer(scope: overviewScope(engine.scope)) }
+
+    @discardableResult
+    public func ensureOverseer(scope: String?) -> WorkSession {
+        if let o = overseer(scope: scope) { return o }
+        return newSession(title: "Overview", project: scope, role: .overseer, show: false)
     }
 
-    /// The user's message to the overview session, with every session's state in front of it.
-    public func askOverseer(_ text: String, attachments: [Attachment] = []) {
+    /// The overview session `s` reports to, started for its project when that has none yet.
+    public func ensureOverseer(for s: WorkSession) -> WorkSession {
+        if let o = list.first(where: { $0.role == .overseer && $0.project != nil && covers($0, s) }) { return o }
+        return ensureOverseer(scope: overviewScope(s.project))
+    }
+
+    /// The user's message to an overview session (the chosen project's when none is given), with the state of the
+    /// sessions it follows in front of it.
+    public func askOverseer(_ text: String, attachments: [Attachment] = [], to session: WorkSession? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        let o = ensureOverseer()
-        send("Current sessions:\n\(crewSnapshot().statusText)\n\n---\n\n\(trimmed)", in: o, display: trimmed,
+        let o = session ?? ensureOverseer()
+        var state = crewSnapshot()
+        state.sessions = state.sessions.filter { c in c.id == o.id || self.session(c.id).map { covers(o, $0) } ?? false }
+        send("Current sessions:\n\(state.statusText)\n\n---\n\n\(trimmed)", in: o, display: trimmed,
              attachments: attachments)
     }
 
@@ -541,7 +569,7 @@ extension SessionHub {
             if m.chat.isBusy { m.stopAfterTurn = true } else if m.chat.isRunning { m.chat.stop() }
         }
         engine.report("“\(s.title)” is archived.")
-        if let o = overseer, o !== s {
+        if let o = overseer(of: s), o !== s {
             deliver("“\(s.title)” (`\(s.id.prefix(8))`) is archived. If you asked the user about archiving it, that's settled: reply in one line.",
                     to: o, from: "the Mindmill app")
         }

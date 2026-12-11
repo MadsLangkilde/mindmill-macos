@@ -70,6 +70,7 @@ public final class LandingTracker {
         var memory = remembered
         let before = memory
         var found: [String: WorkLanding] = [:]
+        var follows: [String: PRFollow] = [:]
         for (folder, list) in Dictionary(grouping: inputs, by: \.folder) {
             let due = force || fetched[folder].map { Date().timeIntervalSince($0) > 120 } ?? true
             if due { fetched[folder] = Date() }
@@ -87,6 +88,9 @@ public final class LandingTracker {
             }
             for (id, facts) in await repo.facts(tasks, prs: all, environment: env) {
                 let l = WorkLanding.decide(facts)
+                let was = before[id]
+                follows[id] = PRFollow(seenOpen: l.pr.map { was?.pr == $0.number && was?.prOpen == true } ?? false,
+                                       ownBranch: facts.ownBranch)
                 memory[id] = Self.remember(memory[id], facts: facts, landing: l)
                 found[id] = l
             }
@@ -105,8 +109,14 @@ public final class LandingTracker {
             }
         }
         for (k, v) in found where bySession[k] != v { bySession[k] = v }
-        owner?.sessions.notePROutcomes(found)
+        owner?.sessions.notePROutcomes(found, follows: follows)
         return found
+    }
+
+    /// How a session came by its pull request: seen open by it before, and on a branch of its own.
+    public struct PRFollow: Sendable {
+        public var seenOpen: Bool
+        public var ownBranch: Bool
     }
 
     /// What to remember of a session after a look: its branch's last own commit, and its pull request.

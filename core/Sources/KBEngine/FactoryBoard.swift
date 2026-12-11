@@ -256,14 +256,16 @@ struct RepoGit: Sendable {
                 group.addTask {
                     let copy = TestSources.sessionCopy(checkouts, reported: t.folders, texts: t.texts)
                     let itemPRs = all.filter { $0.workItems.contains(t.workItem) }
-                    var branch = copy?.branch ?? WorkLanding.mentionedBranch(branches, in: t.texts)
+                    let named = copy?.branch ?? WorkLanding.mentionedBranch(branches, in: t.texts)
+                    let own = named == main ? nil : named
+                    var branch = named
                         ?? itemPRs.first(where: \.isOpen)?.head.nilIfEmpty ?? itemPRs.first?.head.nilIfEmpty
                     // A branch merged into main and then deleted: still the session's, by what was seen before.
                     if branch == nil, let r = t.remembered, !r.branch.isEmpty, copy == nil || copy?.branch == main { branch = r.branch }
                     var f = WorkLanding.Facts(main: main, branch: branch, all: all)
                     f.onMain = branch == main && t.workItem == 0
-                    f.prs = branch.map { b in all.filter { $0.head == b } } ?? []
-                    f.prs += itemPRs.filter { p in !f.prs.contains(p) }
+                    f.ownBranch = own != nil
+                    f.prs = WorkLanding.sessionPRs(branch: branch, own: own != nil, itemPRs: itemPRs, all: all)
                     if f.prs.isEmpty, let r = t.remembered, branch == nil || branch == r.branch,
                        let p = WorkPR.remembered(r.pr, branch: r.branch, in: all) { f.prs = [p] }
                     if let branch {

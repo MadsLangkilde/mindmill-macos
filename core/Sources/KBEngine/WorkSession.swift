@@ -77,6 +77,17 @@ public final class WorkSession: Identifiable {
     public var prOutcome: PROutcome?
     /// Started with Ask Mindmill or a question: kept, but listed under Questions, apart from the work sessions.
     public var ask = false
+    /// Claude Code runs it in the background (`claude --bg`, started by a project's skill): Mindmill only shows it.
+    public var background: BackgroundRun?
+    /// It asked the user to trust folders in Claude Code (`kb crew trust`) and waits for the answer.
+    public var trustAsk: TrustAsk?
+    /// Its state in `claude agents`, while it is a background session.
+    public var backgroundState: CrewSessionState = .stopped
+    /// What it waits for in Claude Code while blocked, read from `claude logs`.
+    public var backgroundPrompt: BackgroundPrompt?
+    @ObservationIgnored var promptReading = false
+    /// How far its transcript has been read.
+    @ObservationIgnored public var transcriptRead: UInt64 = 0
     /// Messages the user sent while it worked: shown already, sent together when the turn ends (`QueuedMessages`).
     public var queued: [Queued] = []
 
@@ -119,6 +130,8 @@ public final class WorkSession: Identifiable {
         keeping = record.keeping
         transcriptMissing = record.claudeSessionID == nil && !record.messages.isEmpty
         ask = record.ask ?? false
+        background = record.background
+        trustAsk = record.trustAsk
         chat.showsTools = true
         chat.items = record.messages.map {
             ClaudeChat.Item(role: ClaudeChat.Role(rawValue: $0.role) ?? .status, text: $0.text, attachments: $0.attachments ?? [], at: $0.at,
@@ -133,13 +146,14 @@ public final class WorkSession: Identifiable {
     public var record: SessionRecord {
         var r = baseRecord
         r.prOutcome = prOutcome
+        r.trustAsk = trustAsk
         return r
     }
 
     private var baseRecord: SessionRecord {
         SessionRecord(id: id, title: title, project: project, claudeSessionID: transcriptMissing ? nil : claudeSessionID,
                       workingDirectory: workingDirectory.path, created: created, updated: updated, extraTools: extraTools,
-                      messages: chat.items.filter { $0.role != .status }.map {
+                      messages: background != nil ? [] : chat.items.filter { $0.role != .status }.map {
                           .init(role: $0.role.rawValue, text: $0.text, attachments: $0.attachments.isEmpty ? nil : $0.attachments, at: $0.at,
                                 from: $0.from, spoken: $0.spoken ? true : nil)
                       },
@@ -149,7 +163,7 @@ public final class WorkSession: Identifiable {
                       folders: folders.isEmpty ? nil : folders, limitStopped: limitStopped ? true : nil, keeping: keeping,
                       ask: ask ? true : nil, archivedAt: archivedAt, attached: attached ? true : nil,
                       questionSettledAt: questionSettledAt, dismissedQuestions: dismissedQuestions.isEmpty ? nil : dismissedQuestions,
-                      archiveAsk: archiveAsk ? true : nil)
+                      archiveAsk: archiveAsk ? true : nil, background: background)
     }
 
     /// A question the user dismissed: shown small and greyed out, with what they did.
@@ -185,9 +199,10 @@ public final class WorkSession: Identifiable {
 
     /// What the overview shows: working, waiting on the user, refused a tool, idle or not running.
     public var crewState: CrewSessionState {
+        if background != nil { return backgroundState }
         if chat.isBusy { return .working }
         if !chat.denials.isEmpty { return .blocked }
-        if overviewAsk != nil || archiveAsk { return .waiting }
+        if overviewAsk != nil || archiveAsk || trustAsk != nil { return .waiting }
         // The same rule as `waitingChoices` and the phones: an error or a note after the question means it isn't the
         // thing on screen to answer any more.
         if let last = chat.items.last(where: { $0.role != .tool && $0.role != .status }), last.role == .assistant,

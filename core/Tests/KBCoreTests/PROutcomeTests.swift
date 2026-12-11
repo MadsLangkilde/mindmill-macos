@@ -16,6 +16,26 @@ struct PROutcomeTests {
         #expect(PROutcome.detect(WorkLanding(state: .pushed, branch: "feature/x"), noted: nil, mine: true) == nil)
     }
 
+    @Test func aBugTakenUpAgainOnANewBranchIgnoresItsOldPullRequests() {
+        let old = WorkPR(number: 7, url: "", state: .closed, head: "bug/42-first", base: "main", workItems: [42])
+        let merged = WorkPR(number: 9, url: "", state: .merged, head: "bug/42-second", base: "main", workItems: [42])
+        let prs = WorkLanding.sessionPRs(branch: "bug/42-again", own: true, itemPRs: [old, merged], all: [old, merged])
+        #expect(prs.isEmpty)
+        let l = WorkLanding.decide(.init(branch: "bug/42-again", ahead: 2, pushed: true, prs: prs, all: [old, merged]))
+        #expect(l.pr == nil && l.state == .pushed)
+
+        let open = WorkPR(number: 11, url: "", state: .open, head: "bug/42-other", base: "main", workItems: [42])
+        #expect(WorkLanding.sessionPRs(branch: "bug/42-again", own: true, itemPRs: [old, open], all: [old, open]) == [open])
+        // Without a branch of its own, the work item's pull requests are all it has.
+        #expect(WorkLanding.sessionPRs(branch: "bug/42-first", own: false, itemPRs: [old, merged], all: [old, merged]) == [old, merged])
+    }
+
+    @Test func aPullRequestFinishedBeforeTheSessionFollowedItIsNotAnOutcome() {
+        #expect(PROutcome.detect(landing(.closed, ahead: 2), noted: nil, mine: true, seenOpen: false, ownBranch: false) == nil)
+        #expect(PROutcome.detect(landing(.closed, ahead: 2), noted: nil, mine: true, seenOpen: true, ownBranch: false) != nil)
+        #expect(PROutcome.detect(landing(.merged), noted: nil, mine: true, seenOpen: false, ownBranch: true) != nil)
+    }
+
     @Test func myPullRequestMergedIntoMainOffersArchiveAndCleanUp() throws {
         let o = try #require(PROutcome.detect(landing(.merged), noted: nil, mine: true, now: at))
         #expect(o.kind == .merged && o.inMain && o.number == 12 && o.at == at && o.asks)

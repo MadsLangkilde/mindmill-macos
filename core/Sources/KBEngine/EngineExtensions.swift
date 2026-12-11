@@ -57,7 +57,8 @@ extension MindmillEngine {
                 }
             }
         }
-        var plugins = await installedPlugins().filter(\.enabled).compactMap { p in
+        let folders = repos.map(\.folder)
+        var plugins = await installedPlugins().filter { $0.loaded(in: folders) }.compactMap { p in
             p.folder.map { SkillCatalog.Plugin(name: p.name, folder: URL(fileURLWithPath: $0)) }
         }
         if !plugins.contains(where: { $0.name == "mindmill" }) {

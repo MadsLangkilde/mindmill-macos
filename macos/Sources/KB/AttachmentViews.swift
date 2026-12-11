@@ -36,7 +36,9 @@ extension AppModel {
         case .image:
             guard let image else { return false }
             attachImage(image.data, ext: image.ext, sourceURL: ClipboardFiles.sourceURL(pb), to: s)
-        case .text: return false
+        case .text:
+            guard let text = pb.string(forType: .string), PastedText.isLong(text) else { return false }
+            s.pastedTexts.append(PastedText(text))
         }
         return true
     }
@@ -172,13 +174,16 @@ struct AttachmentChip: View {
     }
 }
 
-/// The attachments waiting in a session's input box.
+/// The attachments and pasted texts waiting in a session's input box.
 struct PendingAttachments: View {
     let session: WorkSession
 
     var body: some View {
-        if !session.pendingAttachments.isEmpty {
+        if !session.pendingAttachments.isEmpty || !session.pastedTexts.isEmpty {
             ChipRow(spacing: 8, alignment: .top) {
+                ForEach(session.pastedTexts) { p in
+                    PastedTextChip(paste: p) { session.pastedTexts.removeAll { $0.id == p.id } }
+                }
                 ForEach(session.pendingAttachments) { a in
                     AttachmentChip(attachment: a) { session.pendingAttachments.removeAll { $0 == a } }
                 }
@@ -187,6 +192,36 @@ struct PendingAttachments: View {
             .padding(.top, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// A long text pasted into an input box: its line count instead of the text, and a button that takes it out again.
+/// Clicking it shows the text.
+struct PastedTextChip: View {
+    let paste: PastedText
+    let onRemove: () -> Void
+    @State private var showing = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { showing = true } label: {
+                Label(paste.label, systemImage: "doc.on.clipboard").font(.callout)
+            }
+            .buttonStyle(.plain)
+            .help("Show the pasted text")
+            .popover(isPresented: $showing) {
+                ScrollView {
+                    Text(paste.text).font(.callout.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }
+                .frame(width: 460, height: 320)
+            }
+            Button(action: onRemove) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                .buttonStyle(.borderless)
+                .help("Remove the pasted text")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -239,7 +274,7 @@ struct AttachmentPasteHandler: ViewModifier {
     }
 }
 
-private struct WindowFinder: NSViewRepresentable {
+struct WindowFinder: NSViewRepresentable {
     let found: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView { NSView() }

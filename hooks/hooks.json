@@ -1,5 +1,5 @@
 {
-  "description": "Loads the project's knowledge-base index at session start, reports entries edited elsewhere before each prompt, sends Claude sessions a Mindmill session would start by itself through the app, and keeps Claude's own KB writes out of that report. Each hook runs bin/kb through the shell (sh on a Mac, Git Bash on Windows), which finds Python 3 on either.",
+  "description": "Loads the project's knowledge-base index at session start, reports entries edited elsewhere before each prompt, sends Claude sessions a Mindmill session would start by itself through the app, asks the user in the app to trust a folder `claude --bg` refused, and keeps Claude's own KB writes out of that report. Each hook runs bin/kb through the shell (sh on a Mac, Git Bash on Windows), which finds Python 3 on either.",
   "hooks": {
     "SessionStart": [
       { "hooks": [ { "type": "command", "shell": "bash", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kb\" hook session-start", "timeout": 10 } ] }
@@ -9,6 +9,9 @@
     ],
     "PreToolUse": [
       { "matcher": "Bash", "hooks": [ { "type": "command", "shell": "bash", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kb\" hook pre-tool", "timeout": 5 } ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "shell": "bash", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kb\" hook post-tool-failure", "timeout": 5 } ] }
     ],
     "PostToolUse": [
       { "matcher": "Write|Edit|MultiEdit|Bash", "hooks": [ { "type": "command", "shell": "bash", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kb\" hook post-tool", "timeout": 5 } ] }

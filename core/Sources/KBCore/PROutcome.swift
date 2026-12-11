@@ -42,9 +42,12 @@ public struct PROutcome: Codable, Equatable, Sendable {
     }
 
     /// The outcome to note when the landing's pull request is merged or closed and that isn't noted yet; nil while
-    /// it is open, or when it was noted already.
-    public static func detect(_ landing: WorkLanding, noted: PROutcome?, mine: Bool, now: Date = Date()) -> PROutcome? {
+    /// it is open, or when it was noted already. One the session never saw open, found through its work item rather
+    /// than on a branch of its own (`ownBranch`), was finished before the session took the work up again: nil.
+    public static func detect(_ landing: WorkLanding, noted: PROutcome?, mine: Bool, seenOpen: Bool = true,
+                              ownBranch: Bool = true, now: Date = Date()) -> PROutcome? {
         guard let pr = landing.pr, [.main, .mergedElsewhere, .closed].contains(landing.state) else { return nil }
+        guard seenOpen || ownBranch else { return nil }
         let kind: Kind
         switch pr.state {
         case .merged: kind = .merged

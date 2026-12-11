@@ -73,6 +73,10 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var dismissedQuestions: [Date]?
     /// It asked to be archived without the user saying so: it waits for the user's yes or no.
     public var archiveAsk: Bool?
+    /// Claude Code runs it in the background, started by a project's own skill; Mindmill shows its transcript.
+    public var background: BackgroundRun?
+    /// It asked the user to trust folders in Claude Code and waits for the answer.
+    public var trustAsk: TrustAsk?
 
     public init(id: String = UUID().uuidString.lowercased(), title: String, project: String?, claudeSessionID: String? = nil,
                 workingDirectory: String, created: Date = Date(), updated: Date = Date(), extraTools: [String] = [],
@@ -80,7 +84,9 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
                 model: String? = nil, about: String? = nil, strategyOffered: Bool = false, space: SessionSpace? = nil,
                 archived: Bool? = nil, researchOffered: Bool? = nil, brief: String? = nil, folders: [String]? = nil,
                 limitStopped: Bool? = nil, keeping: SessionKeeping? = nil, ask: Bool? = nil, archivedAt: Date? = nil, attached: Bool? = nil,
-                questionSettledAt: Date? = nil, dismissedQuestions: [Date]? = nil, archiveAsk: Bool? = nil) {
+                questionSettledAt: Date? = nil, dismissedQuestions: [Date]? = nil, archiveAsk: Bool? = nil,
+                background: BackgroundRun? = nil) {
+        self.background = background
         self.keeping = keeping
         self.archivedAt = archivedAt
         self.attached = attached
@@ -116,6 +122,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         case role, parentID, strategy, model, about, strategyOffered, space, archived, researchOffered, brief, folders
         case prOutcome
         case limitStopped, keeping, ask, archivedAt, attached, questionSettledAt, dismissedQuestions, archiveAsk
+        case background, trustAsk
     }
 
     public init(from decoder: Decoder) throws {
@@ -149,6 +156,8 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         questionSettledAt = try c.decodeIfPresent(Date.self, forKey: .questionSettledAt)
         dismissedQuestions = try c.decodeIfPresent([Date].self, forKey: .dismissedQuestions)
         archiveAsk = try c.decodeIfPresent(Bool.self, forKey: .archiveAsk)
+        background = try? c.decodeIfPresent(BackgroundRun.self, forKey: .background)
+        trustAsk = try? c.decodeIfPresent(TrustAsk.self, forKey: .trustAsk)
     }
 
     /// A research's session: kept as long as the research is, whatever its age.
@@ -275,7 +284,7 @@ public enum SessionStore {
         let cutoff = now.addingTimeInterval(-Double(keepDays) * 86_400)
         let research = records.filter { $0.keptWithItsEntry && !$0.messages.isEmpty }
         let rest = records.filter { !$0.keptWithItsEntry && ($0.updated >= cutoff || $0.role == .overseer || $0.archived == true)
-            && (!$0.messages.isEmpty || $0.role == .overseer) }
+            && (!$0.messages.isEmpty || $0.role == .overseer || $0.background != nil) }
             .sorted { $0.updated > $1.updated }
             .prefix(maxSessions)
         let kept = (research + rest).sorted { $0.updated > $1.updated }

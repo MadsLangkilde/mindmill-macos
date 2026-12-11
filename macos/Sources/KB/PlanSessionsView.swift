@@ -83,7 +83,13 @@ enum PlanItem: Identifiable {
 extension AppModel {
     var planSessions: [WorkSession] { engine.sessions.planSessions }
 
-    var planSessionsNeedingUser: [WorkSession] { planSessions.filter { $0.archived != true && $0.crewState.needsUser } }
+    /// Plan sessions of the chosen project that wait on the user.
+    var planSessionsNeedingUser: [WorkSession] {
+        planSessions.filter { s in
+            s.archived != true && s.crewState.needsUser
+                && (projectID.map { PlanSessions.shows(project: s.project, about: s.about, in: $0, index: index) } ?? true)
+        }
+    }
 
     /// The Plan session that created this work item, for "Planned in" on its Build session.
     func planSession(creating item: Int) -> WorkSession? { engine.sessions.planSession(creating: item) }
@@ -242,8 +248,8 @@ struct PlanSessionsList: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            List(selection: Binding(get: { model.selectedSessionID },
-                                    set: { if model.clickedSession($0) { model.selectedSessionID = $0 } })) {
+            List(selection: Binding(get: { model.shownSessionSelection },
+                                    set: { model.clickPlanSession($0) })) {
                 if groups.sections.isEmpty && groups.older.isEmpty {
                     ListEmptyState(title: groups.archived.isEmpty ? "No sessions yet" : "No open sessions",
                                    systemImage: "bubble.left.and.text.bubble.right",
@@ -315,7 +321,10 @@ struct PlanSessionSections: View {
                         Button("Open Beside") { model.planLayout.drop(s.id, on: model.planLayout.active, .trailing) }
                         Button("Open Below") { model.planLayout.drop(s.id, on: model.planLayout.active, .bottom) }
                     }
-                    if !inSessionsWindow {
+                    if model.inWindow(s.id) {
+                        Button("Find Its Window") { model.findSessionWindow(s.id) }
+                        Button("Bring Back to the Main Window") { model.bringWindowBack(s.id) }
+                    } else if !inSessionsWindow {
                         Button("Open in Its Own Window") {
                             model.selectedSessionID = s.id
                             model.openSessions()

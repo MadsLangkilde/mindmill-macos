@@ -150,6 +150,14 @@ extension MindmillEngine {
         if let origin = PlanSessions.origin(about: s.about) { o["origin"] = .string(origin) }
         if s.role == .member, let lead = s.parentID { o["lead"] = .string(lead) }
         if let k = s.keeping { o["keeping"] = .string(k.rawValue) }
+        if let t = s.trustAsk { o["trustAsk"] = ["folders": .array(t.folders.map { .string($0) }), "why": .string(t.why)] }
+        if let b = s.background {
+            var bg: [String: JSONValue] = ["id": .string(b.id), "name": .string(b.name), "attach": .string(b.attachCommand)]
+            if let p = s.backgroundPrompt {
+                bg["prompt"] = ["title": .string(p.title), "detail": .string(p.detail), "options": .array(p.options.map { .string($0) })]
+            }
+            o["background"] = .object(bg)
+        }
         if let a = s.overviewAsk {
             o["asks"] = ["question": .string(a.question), "options": .array(a.options.map(JSONValue.string))]
         }
@@ -209,7 +217,8 @@ extension MindmillEngine {
         let plan = sessions.planSessions.filter { shows($0.project, $0.about) }
             .map { ($0.updated, $0.archived == true, sessionJSON($0)) }
         let linked = sessions.linkedItems(scope).map { ($0.updated, $0.archived, $0.json) }
-        let build = sessions.buildSessions.filter { shows($0.project, $0.about) }
+        let overview = sessions.overviewScope(scope)
+        let build = sessions.buildSessions.filter { $0.role == .overseer ? $0.project == overview : shows($0.project, $0.about) }
             .map { ($0.updated, sessions.sessionArchived($0), sessionJSON($0)) }
         return (plan + linked + build).filter { withArchived || !$0.1 }.sorted { $0.0 > $1.0 }.map(\.2)
     }
@@ -265,9 +274,54 @@ extension MindmillEngine {
             guard let s = sessions.session(p["id"]?.string) else { throw RemoteError.notFound("No such session") }
             let since = max(0, p["since"]?.int ?? 0)
             let items = s.chat.items.dropFirst(since).map { itemJSON(s, $0) }
-            return ["session": sessionJSON(s), "items": .array(items), "count": .number(Double(s.chat.items.count)),
-                    "denials": .array(s.chat.denials.map(JSONValue.string)),
-                    "suggestions": .array(s.isIncognito ? [] : suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON))]
+            var out: [String: JSONValue] = [
+                "session": sessionJSON(s), "items": .array(items), "count": .number(Double(s.chat.items.count)),
+                "denials": .array(s.chat.denials.map(JSONValue.string)),
+                "suggestions": .array(s.isIncognito ? [] : suggestions(from: suggestionOrigins(s)).map(Self.suggestionJSON)),
+            ]
+            if s.ask { out["fileGuess"] = .string(sessions.filingGuess(s).rawValue) }
+            return .object(out)
+        }
+
+        m.register("session.backgroundAnswer") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string), let option = p["option"]?.int else { throw RemoteError.badParams("id and option") }
+            guard s.backgroundPrompt?.options.indices.contains(option) == true else {
+                throw RemoteError(code: "gone", message: "It no longer waits for that.")
+            }
+            try await sessions.answerBackground(s, option: option)
+            return ["answered": true]
+        }
+
+        m.register("session.trust") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string), let trust = p["trust"]?.bool else { throw RemoteError.badParams("id and trust") }
+            do { try sessions.answerTrust(s, trust: trust) } catch {
+                throw RemoteError(code: "failed", message: "Couldn't change Claude Code's settings: \(error.localizedDescription)")
+            }
+            return ["trusted": .bool(trust)]
+        }
+
+        m.register("session.capture") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string), let url = p["url"]?.string, let text = p["text"]?.string,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw RemoteError.badParams("id, url and text") }
+            let page = PageCapture(url: url, title: p["title"]?.string ?? "", text: text)
+            do {
+                let browser = p["browser"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "the Mindmill app on my phone"
+                try sessions.share(page, in: s, browser: browser)
+            } catch {
+                throw RemoteError(code: "failed", message: "The Mac couldn't save the page: \(error.localizedDescription)")
+            }
+            return ["shared": true, "words": .number(Double(page.words))]
+        }
+
+        m.register("session.file") { [unowned self] _, p in
+            sessions.loadIfNeeded()
+            guard let s = sessions.session(p["id"]?.string),
+                  let space = p["space"]?.string.flatMap(SessionSpace.init(rawValue:)) else { throw RemoteError.badParams("id and space (plan or build)") }
+            sessions.file(s, in: space)
+            return ["space": .string(space.rawValue)]
         }
 
         m.register("usage.get") { [unowned self] _, _ in usage.json() }
@@ -318,7 +372,7 @@ extension MindmillEngine {
             if s.overviewAsk != nil {
                 sessions.answerOverviewAsk(s, text)
             } else {
-                sessions.send(text, in: s, spoken: p["spoken"]?.bool == true, from: p["from"]?.string)
+                sessions.send(text, in: s, display: p["display"]?.string, spoken: p["spoken"]?.bool == true, from: p["from"]?.string)
             }
             return ["sent": true, "queued": .bool(!s.queued.isEmpty)]
         }

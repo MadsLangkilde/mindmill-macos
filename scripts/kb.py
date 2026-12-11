@@ -16,6 +16,7 @@ import html as html_lib
 import json
 import os
 import re
+import shutil
 import shlex
 import subprocess
 import sys
@@ -1541,8 +1542,54 @@ def sync_after_edit(path: str) -> None:
             return
 
 
+UNTRUSTED = re.compile(r"Workspace not trusted\. Run `claude` in (.+?) once"
+                       r"|Added folder not trusted: (\S+?)(?: \(part of the repository at ([^)]+)\))?[.\s]")
+
+
+TRUST_HOW = ("Folder trust in a Mindmill session: when a folder you need isn't trusted in Claude Code, don't send the "
+             "user to a terminal and don't edit ~/.claude.json. Ask now with `kb crew trust <folder>… --why \"<one line>\"`: "
+             "the app shows them a Trust button, and their answer comes as a [From the Mindmill app] message. Then go on.")
+
+
+def strings_in(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in strings_in(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in strings_in(v)]
+    return []
+
+
+def ask_trust_on_refusal(payload: dict) -> None:
+    """`claude --bg` refused a folder that isn't trusted: the app asks the user with a Trust button, and Claude hears
+    to wait for that rather than send the user to a terminal."""
+    me = os.environ.get("KB_SESSION_ID", "").strip()
+    if not me or payload.get("tool_name") != "Bash":
+        return
+    text = "\n".join(strings_in(payload.get("tool_response")) + strings_in(payload.get("error")))
+    folders = sorted({f.strip() for m in UNTRUSTED.finditer(text) for f in m.groups() if f})
+    if not folders:
+        command = str((payload.get("tool_input") or {}).get("command", ""))
+        if re.search(r"trust|\.claude\.json", command, re.I):
+            emit(payload.get("hook_event_name") or "PostToolUse", TRUST_HOW)
+        return
+    queue_order({"kind": "trust", "folders": folders, "why": "To start sessions there with claude --bg",
+                 "from": me, "at": iso_now()})
+    emit(payload.get("hook_event_name") or "PostToolUse",
+         f"Mindmill now asks the user to trust {', '.join(folders)} in Claude Code, with a Trust button in the app. "
+         "Don't send them to a terminal or edit ~/.claude.json: end your turn saying what waits on their answer. It "
+         "comes as a [From the Mindmill app] message; then retry. For other folders that need it, ask the same way "
+         "with `kb crew trust <folder>…`.")
+
+
+def hook_post_tool_failure(payload: dict) -> None:
+    ask_trust_on_refusal(payload)
+
+
 def hook_post_tool(payload: dict) -> None:
     """Claude's own writes to the KB are not news to Claude: fold them into the snapshot."""
+    ask_trust_on_refusal(payload)
     sid = payload.get("session_id", "")
     tool_input = payload.get("tool_input") or {}
     path = tool_input.get("file_path") or ""
@@ -1573,13 +1620,14 @@ def hook_post_tool(payload: dict) -> None:
 
 CLAUDE_TOOLS = {"mcp", "config", "plugin", "plugins", "update", "upgrade", "doctor", "install", "setup-token", "migrate-installer",
                 "auth", "login", "logout", "--version", "-v", "--help", "-h"}
-SPAWN_LEADS = {"nohup", "exec", "time", "command", "env", "caffeinate", "xargs", "sudo"}
+SPAWN_LEADS = {"nohup", "exec", "time", "command", "env", "caffeinate", "xargs", "sudo", "do", "then", "else", "{"}
 
 
-def spawns_claude(command: str) -> bool:
-    """Whether a shell command starts a Claude Code session (a prompt, -p, --resume…), not a management command."""
-    if "KB_ALLOW_CLAUDE=1" in command:
-        return False
+def claude_spawns(command: str) -> list[dict]:
+    """The Claude Code sessions a shell command starts (a prompt, -p, --resume…; not a management command): whether
+    each runs in the background (`--bg`), and the name it gets (`-n`), with shell variables as `*`."""
+    allowed = "KB_ALLOW_CLAUDE=1" in command
+    out = []
     for part in re.split(r"&&|\|\||[;|&\n(]|\$\(|`", command):
         try:
             words = shlex.split(part, comments=True)
@@ -1593,12 +1641,34 @@ def spawns_claude(command: str) -> bool:
         args = words[1:]
         if args and args[0] in CLAUDE_TOOLS:
             continue
-        return True
-    return False
+        name = resume = None
+        for i, w in enumerate(args):
+            if w in ("-n", "--name") and i + 1 < len(args):
+                name = args[i + 1]
+            elif w.startswith("--name="):
+                name = w.split("=", 1)[1]
+            elif w in ("-r", "--resume") and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                resume = args[i + 1]
+            elif w.startswith("--resume="):
+                resume = w.split("=", 1)[1]
+        if name:
+            name = re.sub(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?", "*", name)
+        background = "--bg" in args or "--background" in args
+        if allowed and not background:
+            continue
+        out.append({"background": background, "name": name, "resume": resume})
+    return out
 
 
-SPAWN_REASON = ("Mindmill runs this session, so a Claude session started here would be invisible to the user and to "
-                "Mindmill. Start it through the app instead: `kb crew start --under me --repo <its folder> "
+def spawns_claude(command: str) -> bool:
+    """Whether a shell command starts a Claude Code session Mindmill wouldn't see: one in the foreground. Background
+    sessions (`claude --bg`) are fine: Mindmill finds them in `claude agents` and shows them under the session."""
+    return any(not s["background"] for s in claude_spawns(command))
+
+
+SPAWN_REASON = ("Mindmill runs this session, so a Claude session started here in the foreground would be invisible to the "
+                "user and to Mindmill. When a project's own instructions start sessions with `claude --bg`, that works: "
+                "Mindmill shows those under you. Otherwise start it through the app: `kb crew start --under me --repo <its folder> "
                 "[--project <scope>] --title \"<repository or part>: <what>\" \"<the brief you would have given it>\"`. It "
                 "shows under you, you lead it, and its report comes to you as a `[From …]` message, so wait for that "
                 "instead of reading its output. If this is only a one-shot helper call whose output you read yourself "
@@ -1610,9 +1680,19 @@ def hook_pre_tool(payload: dict) -> None:
     the app instead, so they show under the session that started them."""
     if not os.environ.get("KB_SESSION_ID", "").strip() or payload.get("tool_name") != "Bash":
         return
-    if spawns_claude(str((payload.get("tool_input") or {}).get("command", ""))):
+    command = str((payload.get("tool_input") or {}).get("command", ""))
+    spawns = claude_spawns(command)
+    if any(not s["background"] for s in spawns):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": SPAWN_REASON}}))
+    elif spawns:
+        try:
+            queue_order({"kind": "background", "from": os.environ["KB_SESSION_ID"].strip(),
+                         "names": [s["name"] for s in spawns if s["name"]] if all(s["name"] or s["resume"] for s in spawns) else [],
+                         "resumes": [s["resume"] for s in spawns if s["resume"] and re.fullmatch(r"[0-9a-fA-F-]{8,}", s["resume"])],
+                         "at": iso_now()})
+        except OSError:
+            pass
 
 
 def emit(event: str, text: str) -> None:
@@ -1624,7 +1704,7 @@ def run_hook(event: str) -> int:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         {"session-start": hook_session_start, "prompt": hook_prompt, "post-tool": hook_post_tool,
-         "pre-tool": hook_pre_tool}[event](payload)
+         "post-tool-failure": hook_post_tool_failure, "pre-tool": hook_pre_tool}[event](payload)
     except Exception as exc:  # a hook must never break the session
         print(f"kb hook {event} failed: {exc}", file=sys.stderr)
     return 0
@@ -2148,10 +2228,12 @@ def crew_session(state: dict, ref: str) -> dict:
             return lead
         low = "overseer"  # a session with no lead reports to the overview session
     if low == "overseer":
-        o = next((s for s in sessions if s.get("role") == "overseer"), None)
-        if not o:
-            sys.exit("kb: there is no overview session; start one in the Mindmill app's Build mode")
-        return o
+        # Each project has its own overview session; the app sends to the one over the sender's project, starting
+        # it when there is none yet.
+        mine = by_id.get(me) if me else None
+        o = next((s for s in sessions if s.get("role") == "overseer"
+                  and s.get("project") == (mine or {}).get("project")), None)
+        return o or {"id": "overseer", "title": "the overview session", "role": "overseer"}
     if r in by_id:
         return by_id[r]
     if len(r) >= 4:
@@ -2254,11 +2336,66 @@ def crew_line(s: dict, me: str, extra: tuple[str, ...]) -> str:
     return " · ".join(bits) + (" (you)" if s.get("id") == me else "")
 
 
+BG_KEYS = {"up": b"\x1b[A", "down": b"\x1b[B", "enter": b"\r", "esc": b"\x1b"}
+
+
+def press_in_background(claude: str, session: str, keys: list[str]) -> str:
+    """Answers what a Claude Code background session waits for: opens it with `claude attach` in a pseudo-terminal,
+    presses `keys` once it has drawn, and leaves it running. Returns what the terminal showed last."""
+    import fcntl, pty, select, signal, struct, termios
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ["TERM"] = "xterm-256color"
+        os.execvp(claude, [claude, "attach", session])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+    seen = bytearray()
+
+    def read_for(seconds: float, quiet: float) -> None:
+        end, last = time.time() + seconds, time.time()
+        while time.time() < end and time.time() - last < quiet:
+            r, _, _ = select.select([fd], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                seen.extend(chunk)
+                last = time.time()
+
+    try:
+        read_for(10, 1.5)
+        for k in keys:
+            os.write(fd, BG_KEYS[k])
+            read_for(0.6, 0.6)
+        read_for(3, 1.0)
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+                time.sleep(0.3)
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+            except (OSError, ChildProcessError):
+                break
+        os.close(fd)
+    return seen.decode("utf-8", "replace")
+
+
 def cmd_crew(a) -> int:
     state = crew_state()
     stale = crew_is_stale(state)
     me = os.environ.get("KB_SESSION_ID", "").strip()
     sender = me or "cli"
+    if a.action == "press":
+        bad = [k for k in a.keys if k not in BG_KEYS]
+        if bad:
+            sys.exit(f"kb: unknown key {bad[0]!r}; use {', '.join(BG_KEYS)}")
+        out = press_in_background(a.claude or shutil.which("claude") or "claude", a.session, a.keys)
+        if a.show:
+            print(out)
+        return 0
     if a.action == "status":
         if a.json:
             print(json.dumps(state, ensure_ascii=False, indent=1))
@@ -2267,7 +2404,10 @@ def cmd_crew(a) -> int:
             print("⚠ The Mindmill app doesn't seem to be running: this state may be old.")
         sessions = [s for s in state.get("sessions") or [] if isinstance(s, dict) and s.get("id")]
         ids = {s["id"] for s in sessions}
-        overseer = next((s for s in sessions if s.get("role") == "overseer"), None)
+        mine = next((s for s in sessions if s["id"] == me), None) if me else None
+        overseers = [s for s in sessions if s.get("role") == "overseer"]
+        overseer = next((s for s in overseers if mine and s.get("project") == mine.get("project")), None) \
+            or next((s for s in overseers if not s.get("project")), None) or next(iter(overseers), None)
         print("Overview: " + (crew_line(overseer, me, ("state", "activity")) if overseer
                               else "none (start one in the Mindmill app's Build mode)"))
         parents = {str(s.get("lead")) for s in sessions if s.get("lead") in ids}
@@ -2320,6 +2460,19 @@ def cmd_crew(a) -> int:
         about = f"wi:{a.work_item}" if a.work_item else f"mypr:{a.pr}"
         queue_order({"kind": "link", "to": target["id"], "about": about, "from": sender, "at": iso_now()})
         label = f"{target.get('title') or target['id'][:8]} ← {'work item #' + str(a.work_item) if a.work_item else 'pull request !' + str(a.pr)}"
+    elif a.action == "trust":
+        if not me:
+            sys.exit("kb: KB_SESSION_ID is not set; only sessions the Mindmill app runs can ask the user")
+        folders = []
+        for f in a.folders:
+            path = Path(os.path.expanduser(f)).resolve()
+            if not path.is_dir():
+                sys.exit(f"kb: {f} isn't a folder")
+            folders.append(str(path))
+        queue_order({"kind": "trust", "folders": folders, "why": a.why or "", "from": sender, "at": iso_now()})
+        print(f"queued: the app asks the user to trust {', '.join(folders)} in Claude Code.")
+        print("Wait for the answer: it comes as a [From the Mindmill app] message.")
+        return 0
     else:
         if a.lead and a.under:
             sys.exit("kb: --lead and --under exclude each other")
@@ -8203,7 +8356,7 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     h = sub.add_parser("hook")
-    h.add_argument("event", choices=["session-start", "prompt", "post-tool", "pre-tool"])
+    h.add_argument("event", choices=["session-start", "prompt", "post-tool", "post-tool-failure", "pre-tool"])
 
     c = sub.add_parser("context", help="print the session-start context")
     c.add_argument("--cwd")
@@ -8353,6 +8506,16 @@ def main(argv: list[str]) -> int:
                          "so the user can test that version")
     crf.add_argument("ref", help="id, id prefix, me or title")
     crf.add_argument("path")
+    crp = crs.add_parser("press", help="answer what a Claude Code background session waits for: press keys in it "
+                         "(up, down, enter, esc) through claude attach; the Mindmill app does this for its buttons")
+    crp.add_argument("session", help="the short id claude --bg printed, or its name")
+    crp.add_argument("keys", nargs="*")
+    crp.add_argument("--claude", help="the claude executable")
+    crp.add_argument("--show", action="store_true", help="print what the terminal showed")
+    crt = crs.add_parser("trust", help="ask the user, with a button in the app, to trust folders in Claude Code "
+                         "(claude --bg refuses untrusted folders); the answer comes as a message")
+    crt.add_argument("folders", nargs="+")
+    crt.add_argument("--why", help="one line on what needs it")
     crl = crs.add_parser("link", help="tie a session to the work item or pull request its work turned out to be, so the "
                          "app follows it and archives the session when it completes")
     crl.add_argument("ref", help="id, id prefix, me or title")

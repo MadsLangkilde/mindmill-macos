@@ -335,22 +335,22 @@ struct BuildSidebar: View {
         return VStack(spacing: 0) {
             ListSearchField(key: .buildSessions, prompt: "Search sessions")
             ScrollViewReader { proxy in
-            List(selection: Binding(get: { model.buildSelection ?? Self.overviewTag },
+            List(selection: Binding(get: { model.shownBuildSelection ?? Self.overviewTag },
                                     set: { new in
                                         guard model.clickedSession(new) else { return }
                                         picked(new)
-                                        model.buildSelection = new == Self.overviewTag ? nil : new
+                                        model.clickBuild(new == Self.overviewTag ? nil : new)
                                     })) {
-                overviewRow.sidebarRow(selected: model.buildSelection == nil).tag(Self.overviewTag)
+                overviewRow.sidebarRow(selected: model.shownBuildSelection == nil).tag(Self.overviewTag)
                 if model.factories.isEmpty {
-                    FactorySidebarRow().sidebarRow(selected: model.buildSelection == AppModel.factoryTag).tag(AppModel.factoryTag)
+                    FactorySidebarRow().sidebarRow(selected: model.shownBuildSelection == AppModel.factoryTag).tag(AppModel.factoryTag)
                 }
-                if query.isEmpty { TestSidebarRow().sidebarRow(selected: model.buildSelection == AppModel.testTag).tag(AppModel.testTag) }
-                if query.isEmpty { ReadySidebarRow().sidebarRow(selected: model.buildSelection == AppModel.readyTag).tag(AppModel.readyTag) }
+                if query.isEmpty { TestSidebarRow().sidebarRow(selected: model.shownBuildSelection == AppModel.testTag).tag(AppModel.testTag) }
+                if query.isEmpty { ReadySidebarRow().sidebarRow(selected: model.shownBuildSelection == AppModel.readyTag).tag(AppModel.readyTag) }
                 if query.isEmpty, !factories.isEmpty {
                     Section {
                         ForEach(factories) { f in
-                            FactoryListRow(factory: f).sidebarRow(selected: model.buildSelection == AppModel.factoryTag + f.id).tag(AppModel.factoryTag + f.id)
+                            FactoryListRow(factory: f).sidebarRow(selected: model.shownBuildSelection == AppModel.factoryTag + f.id).tag(AppModel.factoryTag + f.id)
                             ForEach(model.engine.factories.sessions(about: f.id)) { s in
                                 CrewSessionRow(session: s, showScope: false).padding(.leading, 18).runningRow(model.isWorking(s), id: s.id).tag(s.id).crewContextMenu(s)
                             }
@@ -626,7 +626,12 @@ struct CrewContextMenu: ViewModifier {
             if session.role != .overseer {
                 Button("Open Beside") { model.buildLayout.drop(session.id, on: model.buildLayout.active, .trailing) }
                 Button("Open Below") { model.buildLayout.drop(session.id, on: model.buildLayout.active, .bottom) }
-                Button("Open in New Window") { model.openSessionWindow(session.id) }
+                if model.inWindow(session.id) {
+                    Button("Find Its Window") { model.findSessionWindow(session.id) }
+                    Button("Bring Back to the Main Window") { model.bringWindowBack(session.id) }
+                } else {
+                    Button("Open in New Window") { model.openSessionWindow(session.id) }
+                }
             }
             if session.role == .lead {
                 Button("Add a Session Under It…") { model.newLeadRequest = NewLeadRequest(parent: session.id) }
@@ -705,7 +710,7 @@ struct OverviewEmptyState: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Overview", systemImage: "binoculars.fill").font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor)
-            Text("This session sees every lead and session in Build. Ask how things stand, tell the leads what to do, or have it start new work.")
+            Text("This session sees every lead and session in \(model.overseer?.project.map(model.scopeChoiceTitle) ?? "Build"). Ask how things stand, tell the leads what to do, or have it start new work.")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Self.prompts, id: \.self) { p in

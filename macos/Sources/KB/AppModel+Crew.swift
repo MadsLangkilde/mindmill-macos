@@ -23,7 +23,8 @@ extension AppModel {
 
     var overseer: WorkSession? { engine.sessions.overseer }
     var buildSessions: [WorkSession] { engine.sessions.buildSessions }
-    var buildSessionsNeedingUser: [WorkSession] { engine.sessions.buildSessionsNeedingUser }
+    /// Build sessions of the chosen project that wait on the user.
+    var buildSessionsNeedingUser: [WorkSession] { engine.sessions.buildSessionsNeedingUser.filter(engine.sessions.inChosenScope) }
     /// The overview session is waiting on the user: a question or a choice it asked.
     var overseerNeedsUser: Bool { overseer?.crewState.needsUser ?? false }
     /// Everything in Build that waits on the user, the overview session included.
@@ -60,7 +61,9 @@ extension AppModel {
     @discardableResult
     func ensureOverseer() -> WorkSession { engine.sessions.ensureOverseer() }
 
-    func askOverseer(_ text: String, attachments: [Attachment] = []) { engine.sessions.askOverseer(text, attachments: attachments) }
+    func askOverseer(_ text: String, attachments: [Attachment] = [], to session: WorkSession? = nil) {
+        engine.sessions.askOverseer(text, attachments: attachments, to: session)
+    }
 
     @discardableResult
     func startLead(_ r: NewLeadRequest) -> WorkSession { engine.sessions.startLead(r) }

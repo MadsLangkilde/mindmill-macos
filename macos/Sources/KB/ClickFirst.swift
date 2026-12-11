@@ -25,6 +25,31 @@ extension AppModel {
         }
     }
 
+    /// Build's sidebar selection, as its list shows it.
+    var shownBuildSelection: String? { buildClick.map(\.value) ?? buildSelection }
+
+    func clickBuild(_ id: String?) {
+        if let id, buildLayout.windows.contains(id) { return findSessionWindow(id) }
+        buildClick = PendingClick(value: id)
+        afterRedraw { [self] in
+            buildClick = nil
+            buildSelection = id
+        }
+    }
+
+    /// The Plan session selection, as the session lists show it.
+    var shownSessionSelection: String? { sessionClick.map(\.value) ?? selectedSessionID }
+
+    func clickPlanSession(_ id: String?) {
+        guard clickedSession(id) else { return }
+        if let id, planLayout.windows.contains(id) { return findSessionWindow(id) }
+        sessionClick = PendingClick(value: id)
+        afterRedraw { [self] in
+            sessionClick = nil
+            selectedSessionID = id
+        }
+    }
+
     /// The mode the mode picker shows.
     var shownMode: AppMode { modeClick ?? mode }
 

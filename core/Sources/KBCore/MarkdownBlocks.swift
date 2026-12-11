@@ -21,6 +21,26 @@ public enum MarkdownBlock: Equatable, Sendable {
 }
 
 public enum MarkdownBlocks {
+    /// The links of its ```capture blocks, and the text without them, for views that show a reply as one run of text.
+    public static func captures(_ markdown: String) -> (urls: [String], rest: String) {
+        var urls: [String] = []
+        var kept: [String] = []
+        var inCapture = false
+        for line in markdown.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if inCapture {
+                if t.hasPrefix("```") { inCapture = false } else if t.hasPrefix("http") { urls.append(t) }
+                continue
+            }
+            if t.hasPrefix("```"), t.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased().split(separator: " ").first == "capture" {
+                inCapture = true
+                continue
+            }
+            kept.append(line)
+        }
+        return (urls, kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     public static func parse(_ markdown: String) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []

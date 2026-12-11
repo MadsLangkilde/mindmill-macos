@@ -624,7 +624,7 @@ public final class FactoryLoop {
     public func asked(from: String, text: String, options: [String], checkpoint: String?) {
         loadIfNeeded()
         guard let (fid, task) = owning(from) else {
-            if let s = sessions.session(from), let o = sessions.overseer {
+            if let s = sessions.session(from), let o = sessions.overseer(of: s) {
                 sessions.deliver("NEEDS: \(text)" + (options.isEmpty ? "" : " Options: " + options.enumerated().map { "(\($0.offset + 1)) \($0.element)" }.joined(separator: " ")),
                                  to: o, from: s.title)
             }

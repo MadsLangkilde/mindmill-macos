@@ -67,6 +67,8 @@ final class PaneLayout {
     private(set) var pulse: Pulse?
     /// A session no pane or window shows any more: the host drops it if nothing was written in it.
     @ObservationIgnored var onLeave: (String) -> Void = { _ in }
+    /// A session in a window of its own was put in a pane: the host closes its window.
+    @ObservationIgnored var closeWindow: (String) -> Void = { _ in }
 
     init(key: String) {
         self.key = key
@@ -120,9 +122,28 @@ final class PaneLayout {
     }
 
     /// A session dropped on a pane: beside it, above or below it, or in its place. A session already in a pane moves.
+    /// Dropped beside, the pane it was dropped on stays the main one, so the next pick goes there; dropped on the edge
+    /// of its own pane, it moves to that side and an empty pane takes the other, for the next pick.
     func drop(_ item: String, on target: UUID, _ where: PaneDrop) {
+        if windows.contains(item) {
+            windows.remove(item)
+            closeWindow(item)
+        }
         if let from = pane(showing: item) {
-            if from.id == target { return }
+            if from.id == target {
+                guard `where` != .replace, let (r, c) = position(target) else { return }
+                let fresh = Pane(item: nil)
+                switch `where` {
+                case .leading: rows[r].insert(fresh, at: c + 1)
+                case .trailing: rows[r].insert(fresh, at: c)
+                case .top: rows.insert([fresh], at: r + 1)
+                case .bottom: rows.insert([fresh], at: r)
+                case .replace: return
+                }
+                active = fresh.id
+                save()
+                return
+            }
             if `where` == .replace {
                 let old = panes.first { $0.id == target }?.item
                 remove(from.id)
@@ -142,8 +163,19 @@ final class PaneLayout {
         case .top: rows.insert([pane], at: r)
         case .bottom: rows.insert([pane], at: r + 1)
         }
-        active = pane.id
+        active = target
         save()
+    }
+
+    /// A session in a window of its own comes back to the main pane; the host closes the window.
+    func reclaim(_ item: String) {
+        windows.remove(item)
+        if let p = pane(showing: item) {
+            active = p.id
+            saveActive()
+        } else {
+            set(active, to: item)
+        }
     }
 
     /// Closes a pane; what it showed goes on in the sidebar.
@@ -156,6 +188,8 @@ final class PaneLayout {
         save()
         leave(item)
     }
+
+    fileprivate func pulseItem(_ id: String) { pulse = Pulse(id: id) }
 
     func windowOpened(_ id: String) {
         windows.insert(id)
@@ -238,6 +272,60 @@ extension AppModel {
     func openSessionWindow(_ id: String) { openWindowAction?("session", id) }
 
     func layout(_ mode: AppMode) -> PaneLayout { mode == .build ? buildLayout : planLayout }
+
+    /// The layout a session's window belongs to.
+    func windowLayout(_ id: String) -> PaneLayout { layout(session(id)?.space == .plan ? .plan : .build) }
+
+    func inWindow(_ id: String) -> Bool { windowLayout(id).windows.contains(id) }
+
+    /// Brings a session's window to the front, back on screen if it was off it, and shakes it so it can be seen.
+    func findSessionWindow(_ id: String) {
+        guard let w = sessionWindows[id]?.window else { return openSessionWindow(id) }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        if let screen = NSScreen.main, !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) {
+            w.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - w.frame.width / 2, y: screen.visibleFrame.midY - w.frame.height / 2))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        WindowShake.shake(w)
+        windowLayout(id).pulseNow(id)
+    }
+
+    /// Closes a session's own window and shows the session in the main pane again.
+    func bringWindowBack(_ id: String) {
+        let space = session(id)?.space
+        windowLayout(id).reclaim(id)
+        windowLayout(id).closeWindow(id)
+        if space == .plan { selectedSessionID = id } else { buildSelection = id }
+    }
+}
+
+final class WeakWindow {
+    weak var window: NSWindow?
+    init(_ w: NSWindow?) { window = w }
+}
+
+enum WindowShake {
+    /// A short side-to-side shake, like a refused password.
+    static func shake(_ w: NSWindow) {
+        let f = w.frame
+        let a = CAKeyframeAnimation()
+        let path = CGMutablePath()
+        path.move(to: f.origin)
+        for _ in 0..<4 {
+            path.addLine(to: CGPoint(x: f.minX - 14, y: f.minY))
+            path.addLine(to: CGPoint(x: f.minX + 14, y: f.minY))
+        }
+        path.addLine(to: f.origin)
+        a.path = path
+        a.duration = 0.45
+        w.animations = ["frameOrigin": a]
+        w.animator().setFrameOrigin(f.origin)
+    }
+}
+
+extension PaneLayout {
+    func pulseNow(_ id: String) { pulseItem(id) }
 }
 
 // MARK: The panes
@@ -486,8 +574,19 @@ struct SessionWindow: View {
             }
         }
         .pulsingBorder(id)
-        .onAppear { model.layout(model.session(id)?.space == .plan ? .plan : .build).windowOpened(id) }
-        .onDisappear { model.layout(model.session(id)?.space == .plan ? .plan : .build).windowClosed(id) }
+        .background(WindowFinder { w in
+            if let w, model.sessionWindows[id]?.window !== w { model.sessionWindows[id] = WeakWindow(w) }
+        })
+        .onAppear {
+            model.windowLayout(id).windowOpened(id)
+            // The lists no longer select it: clicking it there brings this window forward.
+            if model.buildSelection == id { model.buildSelection = model.buildLayout.activeItem }
+            if model.selectedSessionID == id { model.selectedSessionID = model.planLayout.activeItem }
+        }
+        .onDisappear {
+            model.windowLayout(id).windowClosed(id)
+            if model.sessionWindows[id]?.window?.isVisible != true { model.sessionWindows[id] = nil }
+        }
     }
 }
 

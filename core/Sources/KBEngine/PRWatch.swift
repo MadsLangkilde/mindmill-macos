@@ -26,12 +26,14 @@ extension SessionHub {
     }
 
     /// Notes each session whose pull request merged or closed since it was last noted, once per pull request.
-    func notePROutcomes(_ found: [String: WorkLanding]) {
+    func notePROutcomes(_ found: [String: WorkLanding], follows: [String: LandingTracker.PRFollow] = [:]) {
         var noted: [(WorkSession, PROutcome)] = []
         for (id, l) in found {
             guard let s = session(id), s.space == .build, s.role != .overseer, !isArchived(s), let pr = l.pr else { continue }
             let mine = s.about?.hasPrefix("pr:") != true && engine.landings.isMine(pr)
-            guard let o = PROutcome.detect(l, noted: s.prOutcome, mine: mine) else { continue }
+            let follow = follows[id]
+            guard let o = PROutcome.detect(l, noted: s.prOutcome, mine: mine, seenOpen: follow?.seenOpen ?? true,
+                                           ownBranch: follow?.ownBranch ?? true) else { continue }
             s.prOutcome = o
             s.chat.items.append(.init(role: .status, text: o.text, at: o.at))
             remoteChanged(s)

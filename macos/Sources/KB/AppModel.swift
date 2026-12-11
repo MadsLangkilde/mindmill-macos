@@ -105,6 +105,10 @@ final class AppModel {
     var sidebarClick: PendingClick<SidebarItem?>?
     var entryClick: PendingClick<Set<EntryID>>?
     var modeClick: AppMode?
+    var buildClick: PendingClick<String?>?
+    /// The windows sessions have of their own, to find them again.
+    @ObservationIgnored var sessionWindows: [String: WeakWindow] = [:]
+    var sessionClick: PendingClick<String?>?
     var followupCloseRequest: FollowupCloseRequest?
     var backlogCreateRequest: BacklogCreateRequest?
     var backlogBatchRequest: BacklogBatchRequest?
@@ -441,6 +445,10 @@ final class AppModel {
             layout.onLeave = { [weak self] id in
                 guard let self, let s = engine.sessions.session(id) else { return }
                 engine.sessions.discardIfEmpty(s)
+            }
+            layout.closeWindow = { [weak self] id in
+                self?.sessionWindows[id]?.window?.close()
+                self?.sessionWindows[id] = nil
             }
         }
         engine.onReload.append { [weak self] loaded in self?.engineReloaded(loaded) }

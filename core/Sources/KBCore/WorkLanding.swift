@@ -141,6 +141,8 @@ public struct WorkLanding: Codable, Equatable, Sendable {
         public var tipInMain = false
         /// The session works on the default branch itself, not on a branch of its own.
         public var onMain = false
+        /// `branch` is the session's own (its copy's, or one it named), not taken from its work item's pull requests.
+        public var ownBranch = false
 
         public init(repoFound: Bool = true, main: String = "main", branch: String? = nil, ahead: Int = 0, mergedByGit: Bool = false,
                     pushed: Bool = false, unpushed: Int = 0, uncommitted: Bool = false, prs: [WorkPR] = [], all: [WorkPR] = []) {
@@ -155,6 +157,15 @@ public struct WorkLanding: Codable, Equatable, Sendable {
             self.prs = prs
             self.all = all
         }
+    }
+
+    /// A session's pull requests: its branch's, and its work item's. On a branch of its own, the work item's pull
+    /// requests from other branches count only while open: finished ones are earlier work, as when a bug that came
+    /// back is fixed again on a new branch.
+    public static func sessionPRs(branch: String?, own: Bool, itemPRs: [WorkPR], all: [WorkPR]) -> [WorkPR] {
+        var prs = branch.map { b in all.filter { $0.head == b } } ?? []
+        prs += itemPRs.filter { p in !prs.contains(p) && (!own || p.isOpen || p.head == branch) }
+        return prs
     }
 
     public static func decide(_ f: Facts) -> WorkLanding {

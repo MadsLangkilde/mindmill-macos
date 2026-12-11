@@ -255,8 +255,29 @@ public enum AIExtensions {
         public var scope: String
         public var enabled: Bool
         public var folder: String?
+        /// The repository a plugin installed for one project only belongs to.
+        public var projectPath: String?
         public var name: String { String(id.split(separator: "@").first ?? Substring(id)) }
         public var marketplace: String { id.split(separator: "@").dropFirst().first.map(String.init) ?? "" }
+
+        public init(id: String, version: String = "", scope: String = "user", enabled: Bool = true, folder: String? = nil,
+                    projectPath: String? = nil) {
+            self.id = id
+            self.version = version
+            self.scope = scope
+            self.enabled = enabled
+            self.folder = folder
+            self.projectPath = projectPath
+        }
+
+        /// Whether a session working in `folders` has it. `claude plugin list` answers for the folder it runs in, so a
+        /// plugin installed for one project counts as off everywhere else: it is on in its own project's repository.
+        public func loaded(in folders: [URL]) -> Bool {
+            guard scope == "project" else { return enabled }
+            guard let projectPath else { return false }
+            let own = URL(fileURLWithPath: projectPath).standardizedFileURL.path
+            return folders.contains { $0.standardizedFileURL.path == own }
+        }
     }
 
     public struct AvailablePlugin: Equatable, Sendable, Identifiable {
@@ -285,7 +306,7 @@ public enum AIExtensions {
             guard let id = d["id"] as? String else { return nil }
             let enabled = (d["enabled"] as? Bool ?? true) && (d["projectEnabled"] as? Bool ?? true)
             return InstalledPlugin(id: id, version: d["version"] as? String ?? "", scope: d["scope"] as? String ?? "user",
-                                   enabled: enabled, folder: d["installPath"] as? String)
+                                   enabled: enabled, folder: d["installPath"] as? String, projectPath: d["projectPath"] as? String)
         }
         let known = Set(installed.map(\.id))
         let available = availableRaw.compactMap { d -> AvailablePlugin? in

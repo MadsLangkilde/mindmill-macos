@@ -53,11 +53,99 @@ import Testing
         #expect(shown == [s.id])
         #expect(reported.last?.1 == true)
         #expect(s.chat.items.isEmpty)
-        let overseer = engine.sessions.ensureOverseer()
+        let overseer = engine.sessions.ensureOverseer(scope: nil)
         #expect(overseer.project == nil && overseer.workingDirectory.standardizedFileURL == root.standardizedFileURL)
         engine.sessions.save()
         let saved = SessionStore.load(from: engine.sessions.storeURL)
         #expect(saved.map(\.id) == [overseer.id])
+    }
+
+    @Test func aKeptQuestionMovesToTheWorkOfTheSpaceChosen() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        let s = hub.newSession(title: "Ask", about: SessionRecord.assistantAbout, show: false, space: .plan, ask: true)
+        #expect(hub.filingGuess(s) == .plan)
+        s.chat.items.append(.init(role: .user, text: "Why does the login test fail on my branch?"))
+        #expect(hub.filingGuess(s) == .build)
+        hub.file(s, in: .build)
+        #expect(!s.ask && s.space == .build && !s.isAssistant)
+    }
+
+    @Test func eachProjectHasItsOwnOverview() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        engine.scope = nil
+        let all = hub.ensureOverseer()
+        #expect(all.project == nil)
+        engine.scope = "alpha"
+        let alpha = hub.ensureOverseer()
+        #expect(alpha !== all && alpha.project == "alpha" && hub.overseer === alpha)
+        let a = hub.newSession(title: "A", project: "alpha", role: .lead, show: false, space: .build)
+        let b = hub.newSession(title: "B", project: "beta", role: .lead, show: false, space: .build)
+        #expect(hub.covers(alpha, a) && !hub.covers(alpha, b) && hub.covers(all, b))
+        #expect(hub.overseer(of: a) === alpha && hub.overseer(of: b) === all)
+        #expect(hub.ensureOverseer(for: b).project == "beta")
+        engine.scope = nil
+        #expect(hub.overseer === all)
+        let listed = engine.sessionItems(scope: "alpha", archived: false).filter { $0["role"]?.string == "overseer" }
+        #expect(listed.map { $0["id"]?.string } == [alpha.id])
+    }
+
+    @Test func backgroundSessionsASkillStartsShowUnderTheSessionThatStartedThem() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        hub.claudeProjects = root.appendingPathComponent("claude-projects")
+        let lead = hub.newSession(title: "Overwatch", show: false, space: .build)
+        try order(#"{"kind": "background", "from": "\#(lead.id)", "names": ["twin-*-400123"]}"#, 1)
+        hub.processOrders()
+        try write("claude-projects/-x/bg-ios.jsonl", [
+            #"{"type":"user","message":{"role":"user","content":"Review the plan"},"timestamp":"2026-12-11T16:00:00.000Z"}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"text","text":"Reviewed."},{"type":"tool_use","name":"Bash","input":{"command":"ls","description":"List"}}]}}"#,
+        ].joined(separator: "\n") + "\n")
+        let now = Date()
+        hub.update(with: [
+            BackgroundSession(id: "a1", sessionID: "bg-ios", cwd: "/tmp", name: "twin-ios-400123", state: "working", startedAt: now),
+            BackgroundSession(id: "b2", sessionID: "other", cwd: "/tmp", name: "something else", state: "working", startedAt: now),
+        ])
+        let members = hub.members(of: lead)
+        #expect(members.map(\.title) == ["twin-ios-400123"])
+        #expect(lead.role == .lead)
+        let m = try #require(members.first)
+        #expect(m.crewState == .working)
+        #expect(m.chat.items.map(\.role) == [.user, .assistant, .tool])
+        hub.send("Hello", in: m)
+        #expect(m.chat.items.last?.role == .status)
+        hub.update(with: [])
+        #expect(m.crewState == .stopped)
+        #expect(m.record.background == BackgroundRun(id: "a1", name: "twin-ios-400123"))
+        hub.save()
+        #expect(SessionStore.load(from: hub.storeURL).contains { $0.background?.id == "a1" && $0.parentID == lead.id })
+
+        let old = BackgroundSession(id: "c3", sessionID: "c3c3c3c3-0000", cwd: "/tmp", name: "twin-old", state: "blocked",
+                                    startedAt: now.addingTimeInterval(-7_200))
+        try order(#"{"kind": "background", "from": "\#(lead.id)", "resumes": ["c3c3c3c3-0000"]}"#, 2)
+        hub.processOrders()
+        hub.update(with: [old])
+        #expect(hub.members(of: lead).map(\.title).contains("twin-old"))
+    }
+
+    @Test func aSessionAsksToTrustFoldersAndTheUsersYesWritesClaudeCodesSetting() throws {
+        let engine = try makeEngine()
+        let hub = engine.sessions
+        hub.trustConfig = root.appendingPathComponent("claude.json")
+        try write("claude.json", #"{"numStartups": 3, "projects": {"/r/android": {"hasTrustDialogAccepted": true, "x": 1}}}"#)
+        let s = hub.newSession(title: "Overwatch", show: false, space: .build)
+        try order(#"{"kind": "trust", "from": "\#(s.id)", "folders": ["/r/ios", "/r/android/sub"], "why": "twin run"}"#, 1)
+        hub.processOrders()
+        #expect(s.trustAsk == TrustAsk(folders: ["/r/ios", "/r/android/sub"], why: "twin run"))
+        #expect(s.crewState == .waiting)
+        try hub.answerTrust(s, trust: true)
+        #expect(s.trustAsk == nil)
+        #expect(ClaudeTrust.isTrusted("/r/ios", config: hub.trustConfig))
+        #expect(!ClaudeTrust.isTrusted("/r/ios/worktree", config: hub.trustConfig))
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: hub.trustConfig)) as? [String: Any]
+        #expect(saved?["numStartups"] as? Int == 3)
+        #expect((saved?["projects"] as? [String: Any])?["/r/android"] as? [String: AnyHashable] == ["hasTrustDialogAccepted": true, "x": 1])
     }
 
     @Test func moreWorkOnTheSameItemGoesUnderItsLead() throws {

@@ -19,7 +19,9 @@ struct WaitingOnYouPanel: View {
 
     private var waiting: [WorkSession] {
         switch session.role {
-        case .overseer: return model.buildSessionsNeedingUser.sorted { $0.updated > $1.updated }
+        case .overseer:
+            return model.engine.sessions.buildSessionsNeedingUser.filter { model.engine.sessions.covers(session, $0) }
+                .sorted { $0.updated > $1.updated }
         case .lead: return model.members(of: session).filter(\.crewState.needsUser)
         default: return []
         }
@@ -27,7 +29,8 @@ struct WaitingOnYouPanel: View {
 
     private var factories: [(factory: Factory, count: Int)] {
         guard session.role == .overseer else { return [] }
-        return model.factories.compactMap { f in
+        let visible = session.project.flatMap(model.index.visibleScopes)
+        return model.factories.filter { f in visible.map { !$0.isDisjoint(with: f.rules.scopes) } ?? true }.compactMap { f in
             let n = f.run?.openQuestions.count ?? 0
             return n > 0 ? (f, n) : nil
         }
@@ -36,7 +39,8 @@ struct WaitingOnYouPanel: View {
     /// Sessions whose work is done, asking to be archived (the Overview only).
     private var done: [WorkSession] {
         guard session.role == .overseer else { return [] }
-        return model.buildSessions.filter(model.asksToArchive).sorted { $0.updated > $1.updated }
+        return model.buildSessions.filter { model.asksToArchive($0) && model.engine.sessions.covers(session, $0) }
+            .sorted { $0.updated > $1.updated }
     }
 
     var body: some View {
@@ -289,7 +293,7 @@ struct ArchiveAsk: View {
 
     private func prCard(_ o: PROutcome) -> some View {
         AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 220) {
-            Image(systemName: o.kind == .merged ? "arrow.triangle.merge" : "xmark.circle.fill")
+            Image(systemName: o.kind == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
                 .foregroundStyle(o.kind == .merged ? Color.green : Color.secondary).font(.title3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(inOverview ? "“\(name)”: \(o.text)" : o.text)

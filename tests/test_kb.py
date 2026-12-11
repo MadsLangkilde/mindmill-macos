@@ -427,6 +427,60 @@ class ChangeReportTest(KbTestCase):
         for spawn in ("claude", "nohup claude --resume x &", "out=$(claude -p hi)", "FOO=1 /opt/bin/claude -c"):
             self.assertTrue(kb.spawns_claude(spawn), spawn)
 
+    def test_a_session_asks_the_user_to_trust_folders_through_the_app(self):
+        self.env["KB_CREW_DIR"] = str(self.tmp / "crew")
+        r = self.cli("crew", "trust", str(self.repo_a), "--why", "twin run")
+        self.assertNotEqual(r.returncode, 0)
+        self.env["KB_SESSION_ID"] = "lead1"
+        r = self.cli("crew", "trust", str(self.repo_a), "--why", "twin run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        orders = [json.loads(f.read_text()) for f in (self.tmp / "crew" / "orders").glob("*.json")]
+        self.assertEqual([(o["kind"], o["from"], o["folders"], o["why"]) for o in orders],
+                         [("trust", "lead1", [str(self.repo_a.resolve())], "twin run")])
+
+    def test_a_folder_claude_bg_refuses_is_put_to_the_user_with_a_trust_button(self):
+        self.env["KB_SESSION_ID"] = "lead1"
+        self.env["KB_CREW_DIR"] = str(self.tmp / "crew")
+        payload = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "claude --bg x"},
+                   "error": "Exit code 1\nWorkspace not trusted. Run `claude` in /r/ios once and accept the trust prompt, then retry."}
+        out = json.loads(self.cli("hook", "post-tool-failure", stdin=json.dumps(payload)).stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PostToolUseFailure")
+        self.assertIn("Trust button", out["additionalContext"])
+        orders = [json.loads(f.read_text()) for f in (self.tmp / "crew" / "orders").glob("*.json")]
+        self.assertEqual([(o["kind"], o["folders"]) for o in orders], [("trust", ["/r/ios"])])
+        added = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error":
+                 "Added folder not trusted: /r/app/tasks/1 (part of the repository at /r/app). Leave out its --add-dir"}
+        self.cli("hook", "post-tool-failure", stdin=json.dumps(added))
+        orders = [json.loads(f.read_text()) for f in (self.tmp / "crew" / "orders").glob("*.json")]
+        self.assertIn(["/r/app", "/r/app/tasks/1"], [o["folders"] for o in orders])
+        check = {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": "python3 -c 'read ~/.claude.json hasTrustDialogAccepted'"},
+                 "tool_response": {"stdout": "/r/app None"}}
+        out = json.loads(self.cli("hook", "post-tool", stdin=json.dumps(check)).stdout)["hookSpecificOutput"]
+        self.assertIn("kb crew trust", out["additionalContext"])
+
+    def test_background_sessions_a_skill_starts_go_ahead_and_mindmill_expects_them(self):
+        self.env["KB_SESSION_ID"] = "lead1"
+        self.env["KB_CREW_DIR"] = str(self.tmp / "crew")
+        command = ('claude --bg -n twin-ios-400123 --permission-mode auto "go" && '
+                   'for p in android; do claude --bg -n "twin-$p-400123" "go"; done')
+        r = self.cli("hook", "pre-tool", stdin=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}))
+        self.assertEqual(r.stdout.strip(), "")
+        orders = [json.loads(f.read_text()) for f in (self.tmp / "crew" / "orders").glob("*.json")]
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]["kind"], "background")
+        self.assertEqual(orders[0]["from"], "lead1")
+        self.assertEqual(orders[0]["names"], ["twin-ios-400123", "twin-*-400123"])
+        self.assertFalse(kb.spawns_claude(command))
+        for f in (self.tmp / "crew" / "orders").glob("*.json"):
+            f.unlink()
+        wake = ('claude --bg --resume 03c08e5d-8739-401e-bc43-e8e42b710660 -- "$(cat msg.txt)"; sleep 20; '
+                'KB_ALLOW_CLAUDE=1 claude agents --json')
+        self.cli("hook", "pre-tool", stdin=json.dumps({"tool_name": "Bash", "tool_input": {"command": wake}}))
+        order = json.loads(next((self.tmp / "crew" / "orders").glob("*.json")).read_text())
+        self.assertEqual(order["resumes"], ["03c08e5d-8739-401e-bc43-e8e42b710660"])
+        self.assertTrue(kb.spawns_claude('claude --bg "a" && claude -p "b"'))
+
 
 class InboxTest(KbTestCase):
     def test_approve_moves_into_section_strips_fields_and_supersedes(self):
@@ -2289,21 +2343,25 @@ class CrewTest(KbTestCase):
         self.assertIn("several", str(e.exception.code))
         with self.assertRaises(SystemExit):
             r("nothing like it")
+        # A lead in a project without its own overview session: the app picks (or starts) that project's.
         os.environ["KB_SESSION_ID"] = self.LEAD
-        self.assertEqual(r("lead"), self.OVER)
+        self.assertEqual(r("lead"), "overseer")
+        project_over = {"id": "dddd4444", "title": "Overview", "role": "overseer", "project": "app-a"}
+        self.state["sessions"].append(project_over)
+        self.assertEqual(r("overseer"), "dddd4444")
 
     def test_send_start_stop_write_orders(self):
         self.env["KB_SESSION_ID"] = self.LEAD
         s = self.cli("crew", "send", "overseer", "Part", "one", "done")
         self.assertEqual(s.returncode, 0, s.stderr)
-        self.assertIn("queued: send → Overview", s.stdout)
+        self.assertIn("queued: send → the overview session", s.stdout)
         st = self.cli("crew", "start", "--under", "me", "--title", "UI part", "--model", "sonnet",
                       "--about", "app-a/followups/x", "Build the screen")
         self.assertEqual(st.returncode, 0, st.stderr)
         self.cli("crew", "stop", "Auth tests")
         o = self.orders()
         self.assertEqual([x["kind"] for x in o], ["send", "start", "stop"])
-        self.assertEqual((o[0]["to"], o[0]["text"], o[0]["from"]), (self.OVER, "Part one done", self.LEAD))
+        self.assertEqual((o[0]["to"], o[0]["text"], o[0]["from"]), ("overseer", "Part one done", self.LEAD))
         self.assertEqual((o[1]["parent"], o[1]["title"], o[1]["model"], o[1]["lead"], o[1]["text"]),
                          (self.LEAD, "UI part", "sonnet", False, "Build the screen"))
         self.assertEqual(o[1]["about"], "app-a/followups/x")

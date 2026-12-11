@@ -121,6 +121,10 @@ public enum CrewOrder: Equatable, Sendable {
     case factoryAsk(from: String, text: String, options: [String], checkpoint: String?)
     /// A factory session's progress line.
     case factoryLog(from: String, text: String)
+    /// A session's command started Claude Code background sessions (`claude --bg`), named so when it named them.
+    case background(from: String, names: [String], resumes: [String])
+    /// A session asks the user to trust folders in Claude Code.
+    case trust(from: String, folders: [String], why: String)
     /// `kb sync`: refresh these now and write the outcome where the command waits for it.
     case sync(SyncRequest)
 
@@ -211,6 +215,15 @@ public enum CrewOrder: Equatable, Sendable {
         case "factory_log":
             guard let text = str("text") else { return nil }
             return .factoryLog(from: from, text: text)
+        case "background":
+            guard from != "cli" else { return nil }
+            let names = (obj["names"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let resumes = (obj["resumes"] as? [String] ?? []).filter { $0.count >= 8 && $0.allSatisfy { $0.isHexDigit || $0 == "-" } }
+            return .background(from: from, names: names, resumes: resumes)
+        case "trust":
+            let folders = (obj["folders"] as? [String] ?? []).filter { $0.hasPrefix("/") }
+            guard from != "cli", !folders.isEmpty else { return nil }
+            return .trust(from: from, folders: folders, why: str("why") ?? "")
         case "sync":
             guard let id = str("id"), id.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
             let what = (obj["what"] as? [String] ?? []).filter(SyncRequest.kinds.contains)

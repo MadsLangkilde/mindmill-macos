@@ -278,7 +278,7 @@ private struct SessionListRow: ViewModifier {
     let id: String?
 
     func body(content: Content) -> some View {
-        let selected = id.map { model.buildSelection == $0 || model.selectedSessionID == $0 } ?? false
+        let selected = id.map { model.shownBuildSelection == $0 || model.shownSessionSelection == $0 } ?? false
         content.modifier(SidebarRow(active: active, selected: selected))
     }
 }

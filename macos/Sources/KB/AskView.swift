@@ -31,6 +31,8 @@ final class AskConversation {
     let created: Date
     var updated = Date()
     var input = ""
+    /// Long texts pasted into the box, shown as chips and sent after the question.
+    var pasted: [PastedText] = []
     /// Attached by "Ask Claude about this"; its context goes with the next question.
     var subject: AskSubject?
     /// Source ids switched off for the next question.
@@ -84,7 +86,8 @@ final class AskConversation {
         ask(option, model: model, viaChoice: true)
     }
 
-    func ask(_ question: String, model: AppModel, viaChoice: Bool = false) {
+    /// `shown` is what the conversation shows for the question, when it isn't the question itself.
+    func ask(_ question: String, model: AppModel, viaChoice: Bool = false, shown: String? = nil) {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         let configured = model.configuredSources(project: project).map(\.source).filter(\.enabled)
@@ -107,7 +110,7 @@ final class AskConversation {
             if !resume { chat.send(ClaudeModes.warmup, tag: "connect", show: false) }
         }
         let about = subject
-        var turn = Turn(question: about.map { "About “\($0.title)”: \(q)" } ?? q, sources: chosen)
+        var turn = Turn(question: shown ?? about.map { "About “\($0.title)”: \(q)" } ?? q, sources: chosen)
         turn.viaChoice = viaChoice
         turns.append(turn)
         updated = Date()
@@ -235,6 +238,15 @@ struct AskView: View {
             Divider()
             AskSubjectChip(conversation: conversation)
             SourceChips(conversation: conversation, project: project)
+            if !conversation.pasted.isEmpty {
+                ChipRow(spacing: 8, alignment: .top) {
+                    ForEach(conversation.pasted) { p in
+                        PastedTextChip(paste: p) { conversation.pasted.removeAll { $0.id == p.id } }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(conversation.subject.map { "Ask about “\($0.title)”…" } ?? "Ask about \(project.title)…", text: $conversation.input, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -243,11 +255,16 @@ struct AskView: View {
                     .focused($inputFocused)
                     .onSubmit(ask)
                     .promptKeys($conversation.input)
+                    .pastesAttachments(active: inputFocused) { pb in
+                        guard let text = pb.string(forType: .string), PastedText.isLong(text) else { return false }
+                        conversation.pasted.append(PastedText(text))
+                        return true
+                    }
                 Button(action: ask) {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)
                 }
                 .buttonStyle(.borderless)
-                .disabled(conversation.input.trimmingCharacters(in: .whitespaces).isEmpty || !claudeAvailable)
+                .disabled((conversation.input.trimmingCharacters(in: .whitespaces).isEmpty && conversation.pasted.isEmpty) || !claudeAvailable)
                 .keyboardShortcut(.return, modifiers: [.command])
             }
             .padding(.horizontal, 14)
@@ -263,7 +280,10 @@ struct AskView: View {
 
     private func ask() {
         if !conversation.incognito { model.recordPrompt(conversation.input) }
-        conversation.ask(conversation.input, model: model)
+        let pastes = conversation.pasted
+        conversation.pasted = []
+        conversation.ask(PastedText.message(typed: conversation.input, pastes: pastes), model: model,
+                         shown: pastes.isEmpty ? nil : PastedText.display(typed: conversation.input, pastes: pastes))
     }
 
     private var claudeAvailable: Bool { if case .found = model.claudeAvailability { return true } else { return false } }
@@ -340,7 +360,8 @@ struct AskTurnView: View {
             if let error = turn.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout).textSelection(.enabled)
             } else if let answer = turn.answer {
-                Text(InlineMarkdown.attributed(ChoiceAnswer.withoutChoices(answer.body), citationLinks: true))
+                let captured = MarkdownBlocks.captures(answer.body)
+                Text(InlineMarkdown.attributed(ChoiceAnswer.withoutChoices(captured.rest), citationLinks: true))
                     .textSelection(.enabled)
                     .lineSpacing(2)
                     .environment(\.openURL, OpenURLAction { url in
@@ -355,6 +376,9 @@ struct AskTurnView: View {
                         }
                         return .systemAction
                     })
+                if !captured.urls.isEmpty {
+                    CaptureLinksView(urls: captured.urls).environment(\.captureTarget, .ask(conversation.project))
+                }
                 if let c = MarkdownBlocks.trailingChoices(answer.body) {
                     ChoicesView(multi: c.multi, options: c.options, handler: handler(multi: c.multi), answered: turn.picked)
                 }

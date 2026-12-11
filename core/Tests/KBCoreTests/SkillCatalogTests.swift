@@ -13,6 +13,21 @@ struct SkillCatalogTests {
         return root
     }
 
+    @Test func aPluginInstalledForOneProjectIsLoadedOnlyInItsRepository() throws {
+        let json = """
+        [{"id": "loc-tools@acme-tools", "scope": "project", "enabled": false, "projectEnabled": false,
+          "installPath": "/cache/loc-tools", "projectPath": "/work/android"},
+         {"id": "postman@official", "scope": "user", "enabled": true, "installPath": "/cache/postman"}]
+        """
+        let plugins = AIExtensions.parsePlugins(json).installed
+        let loc = try #require(plugins.first { $0.name == "loc-tools" })
+        #expect(loc.projectPath == "/work/android")
+        #expect(loc.loaded(in: [URL(fileURLWithPath: "/work/android/")]))
+        #expect(!loc.loaded(in: [URL(fileURLWithPath: "/work/ios")]))
+        let postman = try #require(plugins.first { $0.name == "postman" })
+        #expect(postman.loaded(in: []))
+    }
+
     @Test func findsTheUsersTheProjectsAndThePluginsSkills() throws {
         let root = try tree([
             "home/.claude/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: \"Write release notes from merged PRs\"\n---\nSteps",

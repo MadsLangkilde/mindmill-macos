@@ -12,6 +12,8 @@ final class SessionUIState {
     var input = ""
     /// Files and images waiting in the input box, sent with the next message.
     var pendingAttachments: [Attachment] = []
+    /// Long texts pasted into the input box, shown as chips and sent after what is typed.
+    var pastedTexts: [PastedText] = []
     /// The research question shows under this Build session until the user answers it or writes again.
     var researchAskShown = false
     /// "Set up testing?" shows under this Build session until answered.
@@ -43,6 +45,11 @@ extension WorkSession {
     var pendingAttachments: [Attachment] {
         get { ui.pendingAttachments }
         set { ui.pendingAttachments = newValue }
+    }
+
+    var pastedTexts: [PastedText] {
+        get { ui.pastedTexts }
+        set { ui.pastedTexts = newValue }
     }
 
     var researchAskShown: Bool {
@@ -206,8 +213,15 @@ extension AppModel {
             errorMessage = s.claudeSessionID == nil ? "Send a message first; there is no \(Brain.name) session yet." : claudeMissingExplanation
             return
         }
-        s.chat.stop()
         func quote(_ v: String) -> String { "'" + v.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let run: String
+        if let b = s.background {
+            // Claude Code runs it: attach to it rather than start a second copy.
+            run = "\(quote(exe.path)) attach \(quote(b.id))"
+        } else {
+            s.chat.stop()
+            run = "\(quote(exe.path)) --resume \(sid) --plugin-dir \(quote(KBConfig.expandTilde(pluginRootPath)))"
+        }
         let script = """
         #!/bin/zsh -il
         cd \(quote(s.workingDirectory.path))
@@ -215,7 +229,7 @@ extension AppModel {
         export KB_CREW_DIR=\(quote(engine.sessions.crewDirectory.path))
         export KB_SCANS_DIR=\(quote(engine.scans.directory.path))
         clear
-        \(quote(exe.path)) --resume \(sid) --plugin-dir \(quote(KBConfig.expandTilde(pluginRootPath)))
+        \(run)
         """
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("KB")
         let url = dir.appendingPathComponent("session-\(s.id.prefix(8)).command")

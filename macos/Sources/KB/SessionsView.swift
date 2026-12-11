@@ -9,8 +9,8 @@ struct SessionsWindow: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            List(selection: Binding(get: { model.selectedSessionID },
-                                    set: { if model.clickedSession($0) { model.selectedSessionID = $0 } })) {
+            List(selection: Binding(get: { model.shownSessionSelection },
+                                    set: { model.clickPlanSession($0) })) {
                 let groups = model.planGroups(scope: nil)
                 if groups.sections.isEmpty && groups.older.isEmpty {
                     ListEmptyState(title: "No sessions yet", systemImage: "bubble.left.and.text.bubble.right")
@@ -97,7 +97,6 @@ struct SessionView: View {
     @State private var multiPicked: Set<String> = []
     @State private var suggestionIndex = 0
     @State private var skills: [SkillInfo] = []
-    @State private var skillsLoadedAt = -1
     @State private var dropTargeted = false
     @State private var viewSize: CGSize = .zero
     @AppStorage(PanelDock.key("waitingPanel.overseer")) private var overseerDock = PanelDock.standard.rawValue
@@ -127,6 +126,8 @@ struct SessionView: View {
     @FocusState private var findFocused: Bool
     /// The conversation is scrolled to (near) its end; new output keeps it there. Scrolled up, a bar offers the way back.
     @State private var atEnd = true
+    /// The user is scrolling the conversation: nothing scrolls it for them meanwhile.
+    @State private var userScrolling = false
     /// How many of the latest message groups are drawn; "Show Earlier" raises it.
     @State private var shownGroups = SessionTranscriptWindow.initial
     @State private var newBelow = false
@@ -176,6 +177,7 @@ struct SessionView: View {
             if let s = session.subject { subjectChip(s) }
             if let ask = session.overviewAsk { OverviewAskCard(session: session, ask: ask) }
             if session.archiveAsk { ArchiveAskCard(session: session) }
+            if let ask = session.trustAsk { TrustAskCard(session: session, ask: ask) }
             if session.role != .overseer {
                 // Cut to a height without a scroll, the cards below the first few could not be reached.
                 FittingScroll(maxHeight: 260, minHeight: 60) {
@@ -183,8 +185,12 @@ struct SessionView: View {
                 }
             }
             SessionLiveBar(session: session)
-            if !suggestions.isEmpty { suggestionList }
-            inputBar
+            if session.background != nil {
+                BackgroundSessionBar(session: session)
+            } else {
+                if !suggestions.isEmpty { suggestionList }
+                inputBar
+            }
         }
         .background(Color(hex: theme.contentBackground) ?? Color(nsColor: .textBackgroundColor))
         .coordinateSpace(name: WaitingOnYouPanel.space)
@@ -389,7 +395,8 @@ struct SessionView: View {
         let path = session.workingDirectory.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
         var parts: [String] = []
         switch session.role {
-        case .overseer: return "Overview session · sees every session"
+        case .overseer: return session.project.map { "Overview session · sees every session in \(model.scopeChoiceTitle($0))" }
+            ?? "Overview session · sees every session"
         case .lead: parts.append("Lead")
         case .member: parts.append("Under " + (model.session(session.parentID)?.title ?? "a lead"))
         case .solo: break
@@ -456,10 +463,9 @@ struct SessionView: View {
                 .frame(maxWidth: .infinity)
                 Color.clear.frame(height: 18).id("end")
             }
-            // Opens at the end, without scrolling down through the conversation.
-            .defaultScrollAnchor(.bottom)
-            .modifier(EndTracker(atEnd: $atEnd))
+            .modifier(EndTracker(atEnd: $atEnd, scrolling: $userScrolling))
             .onChange(of: atEnd) { _, now in if now { newBelow = false } }
+            .onChange(of: userScrolling) { _, now in if !now, atEnd, !finding { scrollToEnd(proxy) } }
             .onChange(of: session.chat.items.count) { old, new in
                 guard !finding else { return }
                 // Your own message always takes the view to the end.
@@ -506,7 +512,7 @@ struct SessionView: View {
     /// Keeps the end in view while you're there; scrolled up, it only says something new arrived.
     private func follow(_ proxy: ScrollViewProxy, animated: Bool = true) {
         if atEnd {
-            scrollToEnd(proxy, animated: animated)
+            if !userScrolling { scrollToEnd(proxy, animated: animated) }
         } else if !session.chat.items.isEmpty {
             newBelow = true
         }
@@ -654,7 +660,7 @@ struct SessionView: View {
             choose: { answer in
                 multiPicked = []
                 if session.role == .overseer {
-                    model.askOverseer(answer)
+                    model.askOverseer(answer, to: session)
                 } else {
                     model.send(answer, in: session)
                     model.userAnswered(session, answer)
@@ -759,9 +765,8 @@ struct SessionView: View {
         return SkillCatalog.matches(all, query: String(t.dropFirst()))
     }
 
+    /// Each new slash looks again: a skill can appear in the repository at any time (a branch switched, a pull).
     private func loadSkills() {
-        guard skillsLoadedAt != model.skillsRevision else { return }
-        skillsLoadedAt = model.skillsRevision
         Task { skills = await model.engine.skillCatalog(scope: session.project, session: session) }
     }
 
@@ -830,10 +835,11 @@ struct SessionView: View {
                     suggestionIndex = max(suggestionIndex - 1, 0)
                     return .handled
                 }
-                .onChange(of: session.input) { _, new in
+                .onChange(of: session.input) { old, new in
                     suggestionIndex = 0
-                    if new.hasPrefix("/") { loadSkills() }
+                    if new.hasPrefix("/"), !old.hasPrefix("/") { loadSkills() }
                 }
+                .onChange(of: model.skillsRevision) { _, _ in if session.input.hasPrefix("/") { loadSkills() } }
                 .promptKeys($session.input, paused: !suggestions.isEmpty, history: PromptHistory(sessionMessages: session.chat.items.filter { $0.role == .user }.map(\.text)))
                 .pastesAttachments(active: inputFocused) { model.attachFromPasteboard($0, to: session) }
             Button { model.pickAttachments(for: session) } label: { Image(systemName: "paperclip") }
@@ -848,7 +854,8 @@ struct SessionView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.title2)
             }
             .buttonStyle(.borderless)
-            .disabled((session.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.pendingAttachments.isEmpty)
+            .disabled((session.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.pendingAttachments.isEmpty
+                       && session.pastedTexts.isEmpty)
                       || model.engine.usage.limit != nil)
             .keyboardShortcut(.return, modifiers: [.command])
             .padding(.bottom, 10)
@@ -873,24 +880,24 @@ struct SessionView: View {
             return
         }
         let files = session.pendingAttachments
-        if !session.isIncognito { model.recordPrompt(session.input) }
+        let pastes = session.pastedTexts
+        let typed = session.input
+        let full = PastedText.message(typed: typed, pastes: pastes)
+        if !session.isIncognito { model.recordPrompt(typed) }
+        session.pastedTexts = []
         if session.role == .overseer {
-            let t = session.input
             session.input = ""
-            model.askOverseer(t, attachments: files)
+            model.askOverseer(full, attachments: files, to: session)
         } else if session.chat.items.isEmpty, let slug = startStrategy, let st = model.strategies.first(where: { $0.slug == slug }) {
-            let task = session.input
             session.input = ""
             startStrategy = nil
-            model.start(task, with: st, in: session, attachments: files)
+            model.start(full, with: st, in: session, attachments: files)
         } else if session.overviewAsk != nil, files.isEmpty {
-            let text = session.input
             session.input = ""
-            model.engine.sessions.answerOverviewAsk(session, text)
+            model.engine.sessions.answerOverviewAsk(session, full)
         } else {
-            let text = session.input
-            model.send(text, in: session, attachments: files)
-            model.userAnswered(session, text)
+            model.send(full, in: session, display: pastes.isEmpty ? nil : PastedText.display(typed: typed, pastes: pastes), attachments: files)
+            model.userAnswered(session, full)
         }
     }
 }
@@ -1146,18 +1153,30 @@ struct CrewMessageView: View {
 
 /// Whether a scroll view shows its end, on macOS 15 and later; before that it always counts as at the end, so
 /// new output keeps scrolling into view as it did.
+/// Whether the conversation is scrolled to its end, and whether the user is scrolling it. It opens at the end; after
+/// that, growing replies don't move it: following the end is the transcript's, and only while the user is there.
+/// Following stops once they scroll well away from the end and starts again only when they reach it, so the two
+/// never fight over the position.
 private struct EndTracker: ViewModifier {
     @Binding var atEnd: Bool
+    @Binding var scrolling: Bool
 
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
-            content.onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
-            } action: { _, now in
-                if now != atEnd { atEnd = now }
-            }
-        } else {
             content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollGeometryChange(for: Double.self) { g in
+                    g.contentSize.height - g.contentOffset.y - g.containerSize.height
+                } action: { _, gap in
+                    let now = ScrollEnd.atEnd(gap: gap, was: atEnd)
+                    if now != atEnd { atEnd = now }
+                }
+                .onScrollPhaseChange { _, phase in
+                    let now = phase == .tracking || phase == .interacting || phase == .decelerating
+                    if now != scrolling { scrolling = now }
+                }
+        } else {
+            content.defaultScrollAnchor(.bottom)
         }
     }
 }
@@ -1312,6 +1331,46 @@ struct ArchiveAskCard: View {
     }
 }
 
+/// A session asks to have folders trusted in Claude Code (`claude --bg` refuses the others): one click answers.
+struct TrustAskCard: View {
+    @Environment(AppModel.self) private var model
+    let session: WorkSession
+    let ask: TrustAsk
+
+    var body: some View {
+        AdaptiveCardLayout(spacing: 10, stackedSpacing: 8, minInfoWidth: 200) {
+            Image(systemName: "checkmark.shield").foregroundStyle(.orange).font(.title3)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ask.folders.count == 1 ? "Trust this folder in Claude Code?" : "Trust these folders in Claude Code?")
+                    .font(.callout.weight(.semibold))
+                ForEach(ask.folders, id: \.self) { f in
+                    Text(KBConfig.abbreviateTilde(f)).font(.caption.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text((ask.why.isEmpty ? "" : ask.why + ". ") + "Claude Code can then run sessions there that read and change its files, as the trust prompt in a terminal allows.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button("Not Now") { answer(false) }
+                Button("Trust") { answer(true) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .fixedSize()
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private func answer(_ trust: Bool) {
+        do { try model.engine.sessions.answerTrust(session, trust: trust) } catch {
+            model.notice = "Couldn't change Claude Code's settings: \(error.localizedDescription)"
+        }
+    }
+}
+
 /// A question the user dismissed: kept in the conversation, small and greyed out, so it doesn't take focus.
 struct DismissedQuestionView: View {
     let text: String
@@ -1362,5 +1421,77 @@ struct OverviewAskCard: View {
         .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+    }
+}
+
+/// In place of the message box for a session Claude Code runs in the background (started by a project's skill): its
+/// lead talks to it; the user can open it in Terminal, where it can be answered, or stop it.
+private struct BackgroundSessionBar: View {
+    @Environment(AppModel.self) private var model
+    let session: WorkSession
+
+    @State private var answering = false
+
+    private var lead: String { session.parentID.flatMap { model.session($0)?.title } ?? "the session that started it" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let p = session.backgroundPrompt, session.crewState == .blocked {
+                prompt(p)
+            } else {
+                note
+            }
+            ChipRow(spacing: 8, alignment: .top) {
+                Button { model.openSessionInTerminal(session) } label: { Label("Open in Terminal", systemImage: "terminal") }
+                if session.crewState != .stopped {
+                    Button { model.engine.sessions.stop(session) } label: { Label("Stop", systemImage: "stop.circle") }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+        .padding(12)
+    }
+
+    /// What it waits for in Claude Code, with its choices as buttons; a click answers it there.
+    private func prompt(_ p: BackgroundPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("It waits for your answer in Claude Code", systemImage: "hand.raised.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            Text(p.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            if !p.detail.isEmpty {
+                Text(p.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(p.options.enumerated()), id: \.offset) { i, option in
+                    Button {
+                        answering = true
+                        Task {
+                            do { try await model.engine.sessions.answerBackground(session, option: i) } catch {
+                                model.notice = "Couldn't answer it: \(error.localizedDescription)"
+                            }
+                            answering = false
+                        }
+                    } label: {
+                        Text(option).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(answering)
+                }
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+        }
+    }
+
+    private var note: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(session.crewState == .blocked
+                 ? "It waits for you in Claude Code, for a permission or an answer. Open it in Terminal to answer."
+                 : "Claude Code runs this session in the background, and “\(lead)” talks to it. Open it in Terminal to write to it yourself.")
+                .font(.callout)
+                .foregroundStyle(session.crewState == .blocked ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

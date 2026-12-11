@@ -29,6 +29,18 @@ public final class SessionHub {
     public var strategies: [Strategy] = []
     /// When each Build session was first seen done; nil until it has been worked out once (see `DoneArchive`).
     public var doneSince: [String: Date]?
+    /// Background sessions a session's command started, still to show up in `claude agents` (`SessionBackground`).
+    @ObservationIgnored var backgroundSpawns: [BackgroundSpawn] = []
+    @ObservationIgnored var backgroundChecked = Date.distantPast
+    @ObservationIgnored var backgroundChecking = false
+    /// How many of each session's conversation lines were looked through for `claude --bg` commands.
+    @ObservationIgnored var backgroundScanned: [String: Int] = [:]
+    /// Claude Code's settings file with folder trust; tests point it elsewhere.
+    @ObservationIgnored var trustConfig = ClaudeTrust.configFile
+    func trustCheck(_ folder: String) -> Bool { ClaudeTrust.isTrusted(folder, config: trustConfig) }
+    func trustFolders(_ folders: [String]) throws { try ClaudeTrust.trust(folders, config: trustConfig) }
+    /// Where Claude Code keeps conversations; tests point it elsewhere.
+    @ObservationIgnored var claudeProjects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
 
     // MARK: Hooks for the host
 
@@ -155,7 +167,8 @@ public final class SessionHub {
             parentID = main.id
         }
         let index = engine.index
-        let p = role == .overseer ? nil : (project ?? subject?.project ?? engine.scope).flatMap { index.project($0) != nil ? $0 : nil }
+        let p = role == .overseer ? project.flatMap { index.project($0) != nil ? $0 : nil }
+            : (project ?? subject?.project ?? engine.scope).flatMap { index.project($0) != nil ? $0 : nil }
         let cwd = role == .overseer ? engine.rootURL : workingDirectory ?? directory(scope: p)
         var aboutID = about
         if aboutID == nil, case .entry(let id, _) = subject { aboutID = id.rawValue }
@@ -206,6 +219,12 @@ public final class SessionHub {
                       spoken: Bool, from: String?, shown alreadyShown: Bool) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty else { return }
+        if s.background != nil {
+            s.chat.items.append(.init(role: .status, text: Self.backgroundNote(s)))
+            onSent?(s, [])
+            remoteChanged(s)
+            return
+        }
         if ChatSender.isTheUser(from), !trimmed.hasPrefix("[From ") {
             settleOverviewAsk(s, answer: display ?? trimmed)
             settleQuestions(around: s)
@@ -312,7 +331,7 @@ public final class SessionHub {
         let title = s.project.flatMap { engine.index.project($0)?.title }
         let lead = s.parentID.flatMap { id in list.first { $0.id == id } }
         let prompt = s.role == .overseer
-            ? ClaudeModes.overseer(kbRoot: root.path)
+            ? ClaudeModes.overseer(kbRoot: root.path, project: s.project, projectTitle: title)
             : ClaudeModes.session(project: s.project, projectTitle: title, kbRoot: root.path) + "\n"
                 + ClaudeModes.crew(role: s.role, sessionID: s.id, leadTitle: lead?.title, leadID: lead?.id, project: s.project,
                                    about: s.about)
@@ -489,6 +508,7 @@ public final class SessionHub {
     }
 
     public func stop(_ s: WorkSession) {
+        if s.background != nil { return stopBackground(s) }
         s.chat.stop()
         s.inbox = []
         s.held = true
@@ -547,6 +567,45 @@ public final class SessionHub {
         crewChanged()
     }
 
+    /// Where pages shared from the app's browsers are saved for sessions to read.
+    public static var capturesFolder: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("KB/captures")
+    }
+
+    /// Saves a page the user opened where they are signed in (`browser` says where) and tells the session where its
+    /// text is. Returns the file.
+    @discardableResult
+    public func share(_ page: PageCapture, in s: WorkSession, browser: String) throws -> URL {
+        let folder = Self.capturesFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(page.fileName)
+        try page.fileBody.write(to: file, atomically: true, encoding: .utf8)
+        let message = page.message(path: file.path, browser: browser)
+        if s.role == .overseer { askOverseer(message, to: s) } else { send(message, in: s, display: page.display) }
+        return file
+    }
+
+    /// A conversation from Ask Mindmill the user keeps: it leaves Questions and lists with the work in `space`.
+    public func file(_ s: WorkSession, in space: SessionSpace) {
+        s.ask = false
+        if s.space != space {
+            s.space = space
+            if space == .build, s.isAssistant { s.about = nil }
+        }
+        s.updated = Date()
+        save()
+        crewChanged()
+        remoteChanged(s)
+    }
+
+    /// Where a conversation from Ask Mindmill most likely belongs (`AskFiling`).
+    public func filingGuess(_ s: WorkSession) -> SessionSpace {
+        let items = s.chat.items
+        return AskFiling.guess(said: items.filter { $0.role == .user }.map(\.text),
+                               replies: items.filter { $0.role == .assistant }.map(\.text),
+                               tools: items.filter { $0.role == .tool }.map { String($0.text.prefix { $0 != "\t" }) })
+    }
+
     /// The user doesn't want the session they just started: it goes, with what Claude Code kept of it.
     public func abandon(_ s: WorkSession) {
         s.chat.stop()
@@ -584,7 +643,28 @@ public final class SessionHub {
 
     // MARK: Lists
 
-    public var overseer: WorkSession? { list.first { $0.role == .overseer } }
+    /// The overview session of the project chosen in the app (each project has its own, and one covers every project).
+    public var overseer: WorkSession? { overseer(scope: overviewScope(engine.scope)) }
+
+    public func overseer(scope: String?) -> WorkSession? { list.first { $0.role == .overseer && $0.project == scope } }
+
+    /// The project an overview session covers when `scope` is chosen: none when the scope shows every project.
+    public func overviewScope(_ scope: String?) -> String? {
+        guard let scope, engine.index.project(scope) != nil, engine.index.visibleScopes(scope) != nil else { return nil }
+        return scope
+    }
+
+    /// Whether the overview session `o` follows `s`: it is in `o`'s project, or `o` covers every project.
+    public func covers(_ o: WorkSession, _ s: WorkSession) -> Bool {
+        guard let p = o.project, let visible = engine.index.visibleScopes(p) else { return true }
+        return s.project.map(visible.contains) ?? false
+    }
+
+    /// The overview session `s` reports to: its project's (the closest one), else the one over every project.
+    public func overseer(of s: WorkSession) -> WorkSession? {
+        let mine = list.filter { $0.role == .overseer && $0.project != nil && covers($0, s) }
+        return mine.first { $0.project == s.project } ?? mine.first ?? overseer(scope: nil)
+    }
     /// Build mode's sessions.
     public var buildSessions: [WorkSession] { list.filter { $0.space == .build && !$0.isEmptyDraft } }
 
@@ -622,6 +702,12 @@ public final class SessionHub {
     }
     public var buildSessionsNeedingUser: [WorkSession] {
         buildSessions.filter { $0.role != .overseer && $0.crewState.needsUser }
+    }
+
+    /// Whether `s` belongs to the project chosen in the app (every session when it shows every project).
+    public func inChosenScope(_ s: WorkSession) -> Bool {
+        guard let visible = engine.index.visibleScopes(engine.scope) else { return true }
+        return s.project.map(visible.contains) ?? false
     }
     public var leads: [WorkSession] { buildSessions.filter { $0.role == .lead && !isArchived($0) }.sorted { $0.created < $1.created } }
 
@@ -684,7 +770,7 @@ extension SessionHub {
     func transcriptFile(_ s: WorkSession) -> URL? {
         guard let sid = s.claudeSessionID, !sid.isEmpty, !sid.contains("/") else { return nil }
         let fm = FileManager.default
-        let projects = fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        let projects = claudeProjects
         for dir in (try? fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? [] {
             let file = dir.appendingPathComponent(sid + ".jsonl")
             if fm.fileExists(atPath: file.path) { return file }
